@@ -306,6 +306,9 @@ function computeFactorAttribution(entries, chain = 'solana') {
       id: d.id,
       label: d.label,
       total,
+      hit2x,
+      hit3x,
+      mints: matched.map((e) => e.mint),
       pct2x: total ? Math.round((hit2x / total) * 100) : 0,
       pct3x: total ? Math.round((hit3x / total) * 100) : 0,
       pctRug: total ? Math.round((rugs / total) * 100) : 0,
@@ -345,12 +348,13 @@ function getJournalSummary(chain = 'solana') {
   const byStream = {};
   for (const r of rows) {
     const key = r.stream_label || r.stream || 'Other';
-    if (!byStream[key]) byStream[key] = { label: key, total: 0, hit3x: 0, hit2x: 0, rugs: 0, maxXs: [] };
+    if (!byStream[key]) byStream[key] = { label: key, total: 0, hit3x: 0, hit2x: 0, rugs: 0, maxXs: [], mints: [] };
     byStream[key].total++;
     if (r.max_x >= 3.0) byStream[key].hit3x++;
     if (r.max_x >= 2.0) byStream[key].hit2x++;
     if (r.is_rugged) byStream[key].rugs++;
     byStream[key].maxXs.push(Number(r.max_x || 1));
+    byStream[key].mints.push(r.mint);
   }
 
   const streamStats = Object.values(byStream).map((s) => {
@@ -359,6 +363,9 @@ function getJournalSummary(chain = 'solana') {
     return {
       label: s.label,
       total: s.total,
+      hit2x: s.hit2x,
+      hit3x: s.hit3x,
+      mints: s.mints,
       pct3x: s.total ? Math.round((s.hit3x / s.total) * 100) : 0,
       pct2x: s.total ? Math.round((s.hit2x / s.total) * 100) : 0,
       pctRug: s.total ? Math.round((s.rugs / s.total) * 100) : 0,
