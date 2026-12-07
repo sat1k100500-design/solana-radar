@@ -1,6 +1,6 @@
 const { db, addLog } = require('./db');
 const { CHAIN_META, normalizeChain, normalizeAddress } = require('./config');
-const { getDexTokensBatch } = require('./providers');
+const { getDexTokensBatch, getGeckoOhlcv } = require('./providers');
 
 /**
  * Record every discovered ACTIVE signal (or manually favorited token) into history
@@ -116,8 +116,38 @@ function getFavoriteMints(chain = 'solana') {
   return db.prepare("SELECT mint FROM favorites WHERE COALESCE(chain, 'solana') = ?").all(c).map((r) => r.mint);
 }
 
+function computeOhlcvExtrema(ohlcv, entryTsMs, curMcap, curPrice, entryMcap, entryPrice) {
+  if (!Array.isArray(ohlcv) || !ohlcv.length) return null;
+  const entrySec = Math.floor(Number(entryTsMs || 0) / 1000);
+  const after = ohlcv.filter((bar) => Number(bar[0] || 0) >= entrySec);
+  if (!after.length) return null;
+
+  const supply = (curPrice > 0 && curMcap > 0)
+    ? (curMcap / curPrice)
+    : (entryPrice > 0 && entryMcap > 0 ? (entryMcap / entryPrice) : 0);
+  if (!(supply > 0)) return null;
+
+  const refPrice = Math.max(curPrice || 0, entryPrice || 0);
+  const maxSanePrice = refPrice > 0 ? refPrice * 500 : Infinity;
+
+  let maxHigh = 0;
+  let minLow = Infinity;
+  for (const bar of after) {
+    const h = Number(bar[2] || 0);
+    const l = Number(bar[3] || 0);
+    if (Number.isFinite(h) && h > 0 && h <= maxSanePrice && h > maxHigh) maxHigh = h;
+    if (Number.isFinite(l) && l > 0 && l <= maxSanePrice && l < minLow) minLow = l;
+  }
+
+  return {
+    peakMcap: maxHigh > 0 ? maxHigh * supply : 0,
+    minMcap: minLow < Infinity ? minLow * supply : Infinity
+  };
+}
+
 /**
- * Update all open journal entries (within 48h window) in batched DexScreener requests per chain.
+ * Update all open journal entries (within 48h window) using batched DexScreener prices
+ * plus GeckoTerminal 5m/15m OHLCV candles so post-call ATH peaks are never missed between refreshes.
  */
 async function updateJournalOutcomes(chainFilter = null) {
   const openRows = chainFilter
@@ -148,18 +178,48 @@ async function updateJournalOutcomes(chainFilter = null) {
       closed_at = ?
     WHERE id = ?
   `);
+  const poolLookupStmt = db.prepare("SELECT pool_address FROM signals WHERE mint = ? AND COALESCE(chain, 'solana') = ? LIMIT 1");
+  const syncSignalLiveStmt = db.prepare(`
+    UPDATE signals SET
+      mcap = ?,
+      price_usd = ?,
+      liquidity = ?,
+      volume_1h = ?,
+      updated_at = ?
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+  `);
 
   let updated = 0;
   for (const [c, rows] of byChain.entries()) {
     const mints = [...new Set(rows.map((r) => normalizeAddress(r.mint, c)))];
     const dexMap = await getDexTokensBatch(mints, c);
+    let ohlcvChecked = 0;
 
     for (const row of rows) {
-      const pair = dexMap.get(normalizeAddress(row.mint, c));
-      const curMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || row.entry_mcap);
-      const peakMcap = Math.max(Number(row.peak_mcap || row.entry_mcap), curMcap);
-      const minMcap = Math.min(Number(row.min_mcap || row.entry_mcap), curMcap);
+      const cleanMint = normalizeAddress(row.mint, c);
+      const pair = dexMap.get(cleanMint);
       const entry = Number(row.entry_mcap || 1);
+      const curMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || entry);
+      const curPrice = Number(pair?.priceUsd || 0);
+
+      let peakMcap = Math.max(Number(row.peak_mcap || entry), curMcap);
+      let minMcap = Math.min(Number(row.min_mcap || entry), curMcap);
+
+      // Reconstruct true post-call high/low from OHLCV candles (catches spikes between polls)
+      const ageMs = Math.max(0, now - Number(row.created_at || now));
+      const poolAddr = pair?.pairAddress || poolLookupStmt.get(cleanMint, c)?.pool_address || null;
+      if (poolAddr && ageMs >= 60_000 && ohlcvChecked < 20) {
+        ohlcvChecked++;
+        const aggregate = ageMs <= 8 * 3600 * 1000 ? 5 : 15;
+        const limit = aggregate === 5 ? 100 : 200;
+        const ohlcv = await getGeckoOhlcv(poolAddr, aggregate, limit, c);
+        const ext = computeOhlcvExtrema(ohlcv, row.created_at, curMcap, curPrice, entry, Number(row.entry_price || 0));
+        if (ext) {
+          if (ext.peakMcap > peakMcap) peakMcap = ext.peakMcap;
+          if (ext.minMcap < minMcap) minMcap = ext.minMcap;
+        }
+      }
+
       const maxX = Number((peakMcap / entry).toFixed(2));
       const maxDdPct = Number((((minMcap - entry) / entry) * 100).toFixed(1));
 
@@ -190,6 +250,11 @@ async function updateJournalOutcomes(chainFilter = null) {
       }
 
       updateStmt.run(curMcap, peakMcap, minMcap, maxX, maxDdPct, verdict, now, closedAt, row.id);
+      if (pair) {
+        const liveLiq = Number(pair.liquidity?.usd || 0);
+        const liveVol1h = Number(pair.volume?.h1 || 0);
+        syncSignalLiveStmt.run(curMcap, curPrice, liveLiq, liveVol1h, now, cleanMint, c);
+      }
       updated++;
     }
   }
