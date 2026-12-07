@@ -181,6 +181,11 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   const rejectReasons = [];
   if (c === 'bsc') {
     if (sec?.isHoneypot) rejectReasons.push('Honeypot (нельзя продать)');
+    if (sec?.ownerCanChangeBalance) rejectReasons.push('Owner может менять балансы');
+    if (sec?.hiddenOwner) rejectReasons.push('Скрытый владелец (фейк renounce)');
+    if (sec?.canTakeBack) rejectReasons.push('Может вернуть права владельца');
+    if (sec?.transferPausable) rejectReasons.push('Торги можно поставить на паузу');
+    if (sec?.cannotSellAll) rejectReasons.push('Нельзя продать 100% токенов');
     if (sec && (sec.buyTax > 10 || sec.sellTax > 10)) rejectReasons.push(`Высокий налог ${sec.buyTax}%/${sec.sellTax}%`);
     if (sec?.isMintable) rejectReasons.push('Mintable контракт');
     if (sec?.isProxy) rejectReasons.push('Proxy контракт');
@@ -232,7 +237,11 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     }
 
     if (c === 'bsc') {
-      if (sec.isHoneypot) sc = 5;
+      if (sec.isHoneypot || sec.ownerCanChangeBalance) sc = 5;
+      if (sec.hiddenOwner) sc -= 35;
+      if (sec.canTakeBack) sc -= 25;
+      if (sec.transferPausable || sec.cannotSellAll) sc -= 30;
+      if (sec.slippageModifiable) sc -= 16;
       if (sec.buyTax === 0 && sec.sellTax === 0) sc += 6;
       else if (sec.sellTax > 5 || sec.buyTax > 5) sc -= 22;
       else sc -= 8;
@@ -429,7 +438,24 @@ async function runMarketScan(chain = 'solana') {
       ORDER BY last_seen_at DESC LIMIT 20
     `).all(c).map((r) => normalizeAddress(r.mint, c));
 
+    const recentWalletFirstCutoff = Date.now() - 6 * 3600 * 1000;
+    const recentSmartTradeMints = db.prepare(`
+      SELECT wt.mint, COUNT(DISTINCT wt.wallet) AS smart_cnt
+      FROM wallet_trades wt
+      INNER JOIN wallets w ON w.address = wt.wallet AND COALESCE(w.chain, 'solana') = COALESCE(wt.chain, 'solana')
+      WHERE COALESCE(wt.chain, 'solana') = ? AND wt.kind = 'buy' AND wt.ts >= ?
+        AND w.is_banned = 0 AND w.tier IN ('S', 'A', 'CEX')
+        AND (w.is_manual = 1 OR w.audited_at IS NOT NULL OR w.tier = 'S')
+      GROUP BY wt.mint
+      ORDER BY smart_cnt DESC, MAX(wt.ts) DESC
+      LIMIT 15
+    `).all(c, recentWalletFirstCutoff);
+    const walletFirstCountByMint = new Map(
+      recentSmartTradeMints.map((r) => [normalizeAddress(r.mint, c), Number(r.smart_cnt || 1)])
+    );
+
     const allMints = [...new Set([
+      ...walletFirstCountByMint.keys(),
       ...smartMints,
       ...geckoPools.map((p) => p.mint),
       ...dexMints
@@ -445,16 +471,23 @@ async function runMarketScan(chain = 'solana') {
     const minLiq = c === 'bsc' ? Math.min(settings.minLiquidity, 15000) : settings.minLiquidity;
 
     for (const pair of dexMap.values()) {
+      const pairMint = normalizeAddress(pair.baseToken?.address || '', c);
+      const isWalletFirst = walletFirstCountByMint.has(pairMint);
       const mcap = Number(pair.marketCap || pair.fdv || 0);
       const liq = Number(pair.liquidity?.usd || 0);
       const vol1h = Number(pair.volume?.h1 || 0);
       const ageMin = pair.pairCreatedAt ? (Date.now() - Number(pair.pairCreatedAt)) / 60000 : 9999;
 
+      // Wallet-First 2.0 tokens get slightly wider entry tolerance (earlier detection before DexScreener trends)
+      const effMinMcap = isWalletFirst ? Math.min(settings.minMcap, 50000) : settings.minMcap;
+      const effMinVol = isWalletFirst ? Math.min(minVol, 3000) : minVol;
+      const effMinLiq = isWalletFirst ? Math.min(minLiq, 12000) : minLiq;
+
       if (
-        mcap < settings.minMcap ||
+        mcap < effMinMcap ||
         mcap > settings.maxMcap ||
-        liq < minLiq ||
-        vol1h < minVol ||
+        liq < effMinLiq ||
+        vol1h < effMinVol ||
         ageMin < settings.minAgeMinutes
       ) {
         rejectedPre++;
@@ -465,8 +498,13 @@ async function runMarketScan(chain = 'solana') {
 
     const geckoPoolByMint = new Map(geckoPools.map((p) => [p.mint, p.poolAddress]));
 
-    preFiltered.sort((a, b) => Number(b.volume?.h1 || 0) - Number(a.volume?.h1 || 0));
-    const batch = preFiltered.slice(0, 8);
+    preFiltered.sort((a, b) => {
+      const aWf = walletFirstCountByMint.get(normalizeAddress(a.baseToken?.address || '', c)) || 0;
+      const bWf = walletFirstCountByMint.get(normalizeAddress(b.baseToken?.address || '', c)) || 0;
+      if (bWf !== aWf) return bWf - aWf;
+      return Number(b.volume?.h1 || 0) - Number(a.volume?.h1 || 0);
+    });
+    const batch = preFiltered.slice(0, 10);
 
     let activeCount = 0;
     let rejectedKill = 0;

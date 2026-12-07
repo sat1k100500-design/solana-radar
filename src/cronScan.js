@@ -5,7 +5,7 @@ const path = require('node:path');
 const { getSettings, addLog } = require('./db');
 const { runMarketScan } = require('./scanner');
 const { updateJournalOutcomes } = require('./journal');
-const { runWalletDiscovery } = require('./walletEngine');
+const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
 const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
 
 const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
@@ -17,6 +17,19 @@ async function main() {
 
   const hydrated = hydrateDbFromSnapshot();
   console.log('[cron] DB hydrate:', JSON.stringify(hydrated));
+
+  const settings = getSettings();
+  const hasHelius = Boolean(settings.heliusApiKey);
+
+  // Wallet-First 2.0: poll latest buys of our top Tier-S/A Solana wallets BEFORE market scan
+  if (hasHelius) {
+    try {
+      const wfRes = await scanSmartWalletBuys('solana', 10);
+      console.log('[cron] Wallet-First 2.0 (solana):', JSON.stringify(wfRes));
+    } catch (err) {
+      console.error('[cron] Wallet-First 2.0 failed:', err?.message || err);
+    }
+  }
 
   for (const chain of ['solana', 'bsc']) {
     try {
@@ -36,11 +49,9 @@ async function main() {
     addLog('cron', `Ошибка обновления цен/OHLCV журнала: ${err?.message || err}`, 'error');
   }
 
-  const settings = getSettings();
-  const hasHelius = Boolean(settings.heliusApiKey);
   if (hasHelius) {
     try {
-      const wRes = await runWalletDiscovery('solana', { maxHeliusAudits: 8 });
+      const wRes = await runWalletDiscovery('solana', { maxHeliusAudits: 12 });
       console.log('[cron] Helius wallet discovery (solana):', JSON.stringify(wRes));
     } catch (err) {
       console.error('[cron] Helius wallet discovery failed:', err?.message || err);

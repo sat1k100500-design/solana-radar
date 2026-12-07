@@ -8,6 +8,7 @@ const { runMarketScan, getRadarSignals, checkSingleToken } = require('./src/scan
 const {
   runWalletDiscovery,
   addManualWallet,
+  addBulkWallets,
   removeWallet,
   auditWalletWithHelius,
   getWalletStatsAndList
@@ -128,6 +129,13 @@ const server = http.createServer(async (req, res) => {
       const wallet = addManualWallet(body);
       embedSnapshotIntoHtml();
       return sendJson(res, 200, { ok: true, wallet });
+    }
+
+    if (pathname === '/api/wallets/bulk' && req.method === 'POST') {
+      const body = await readBody(req);
+      const result = addBulkWallets(body.text || '', body.tier || 'A', body.chain || 'solana');
+      embedSnapshotIntoHtml();
+      return sendJson(res, 200, { ok: true, ...result });
     }
 
     if (pathname.startsWith('/api/wallets/audit/') && req.method === 'POST') {

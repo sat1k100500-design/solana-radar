@@ -1,5 +1,5 @@
 const { db, getSettings, addLog } = require('./db');
-const { BLACKLIST_MINTS, KNOWN_CEX_WALLETS, CHAIN_META, normalizeChain, normalizeAddress } = require('./config');
+const { BLACKLIST_MINTS, KNOWN_CEX_WALLETS, CHAIN_META, normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
 const {
   getDexCandidateMints,
   getGeckoPools,
@@ -7,7 +7,8 @@ const {
   getDexTokensBatch,
   getHeliusWalletSwaps,
   getHeliusWalletFunding,
-  getHeliusTopHolders
+  getHeliusTopHolders,
+  getHeliusPoolEarlyTraders
 } = require('./providers');
 
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
@@ -187,9 +188,15 @@ function recalculateKeylessWallets(chain = 'solana') {
     FROM signal_journal
     WHERE COALESCE(chain, 'solana') = ?
   `).all(c);
+  const rejectedMints = new Set(
+    db.prepare("SELECT mint FROM signals WHERE COALESCE(chain, 'solana') = ? AND status = 'REJECTED'")
+      .all(c)
+      .map((r) => normalizeAddress(r.mint, c))
+  );
   const journalByMint = new Map();
   for (const jr of journalRows) {
     const m = normalizeAddress(jr.mint, c);
+    if (rejectedMints.has(m)) continue;
     const prev = journalByMint.get(m);
     if (!prev || Number(jr.peak_mcap || 0) > Number(prev.peak_mcap || 0)) {
       journalByMint.set(m, jr);
@@ -246,7 +253,7 @@ function recalculateKeylessWallets(chain = 'solana') {
     const totalBuy = Number(r.total_buy_usd || 0);
     const totalSell = Number(r.total_sell_usd || 0);
 
-    // Evaluate outcome attribution across all journal-tracked tokens this wallet bought
+    // Evaluate outcome attribution across all journal-tracked clean tokens this wallet bought
     const wBuys = buysByWallet.get(r.wallet) || [];
     let trackedCount = 0;
     let hits2x = 0;
@@ -279,21 +286,21 @@ function recalculateKeylessWallets(chain = 'solana') {
       ? `Early ${hits3x >= 1 ? '3x+' : '2x+'} Watch`
       : tokensHit >= 2 ? 'Multi-Token Watch' : 'Mid-Cap Buyer';
 
-    if (hits2x >= 2 && (winrate ?? 0) >= 50 && hits2x > rugs) {
+    if (hits2x >= 2 && (winrate ?? 0) >= 50 && hits2x > rugs && avgBuy >= 120) {
       tier = 'S';
       role = `Proven ${hits2x}×2x+`;
       promoted++;
-    } else if (hits3x >= 1 && totalBuy >= 1000 && totalBuy >= totalSell && rugs === 0) {
+    } else if (tokensHit >= 2 && hits2x >= 1 && totalBuy >= 900 && rugs === 0) {
+      tier = 'A';
+      role = `Multi-Token ${hits3x >= 1 ? '3x+' : '2x+'}`;
+      promoted++;
+    } else if (hits3x >= 1 && totalBuy >= 2200 && avgBuy >= 550 && totalBuy >= totalSell && rugs === 0) {
       tier = 'A';
       role = 'Early 3x+ Conviction';
       promoted++;
-    } else if (hits2x >= 1 && totalBuy >= 1500 && rugs === 0) {
+    } else if (tokensHit >= 2 && avgBuy >= 2500 && totalBuy > totalSell && rugs === 0) {
       tier = 'A';
-      role = `Early 2x+ Whale`;
-      promoted++;
-    } else if (avgBuy >= 2500 && totalBuy > totalSell && rugs === 0) {
-      tier = 'A';
-      role = 'Clean Whale';
+      role = 'Multi-Token Whale';
       promoted++;
     } else if (rugs >= 2 && hits2x === 0) {
       tier = 'WATCH';
@@ -605,33 +612,45 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
         .map((r) => r.address)
     );
 
-    // 1. Collect top non-LP holders from top pumpers + our own 2x+ journal winners
+    // 1. Collect BOTH early/active pool traders (catches profit-takers who exited top-20) AND top non-LP holders from winners
     const journalWinners = db.prepare(`
-      SELECT DISTINCT mint, symbol FROM signal_journal
-      WHERE COALESCE(chain, 'solana') = 'solana' AND max_x >= 1.8
-      ORDER BY max_x DESC LIMIT 4
+      SELECT DISTINCT j.mint, j.symbol, COALESCE(s.pool_address, '') AS poolAddress
+      FROM signal_journal j
+      LEFT JOIN signals s ON s.mint = j.mint AND COALESCE(s.chain, 'solana') = 'solana'
+      WHERE COALESCE(j.chain, 'solana') = 'solana' AND j.max_x >= 1.8
+      ORDER BY j.max_x DESC LIMIT 4
     `).all();
     const winnerMints = [
-      ...journalWinners.map((w) => ({ mint: w.mint, symbol: w.symbol })),
-      ...targetPools.slice(0, 6).map((tp) => ({ mint: tp.mint, symbol: tp.symbol }))
+      ...journalWinners.map((w) => ({ mint: w.mint, symbol: w.symbol, poolAddress: w.poolAddress || '' })),
+      ...targetPools.slice(0, 6).map((tp) => ({ mint: tp.mint, symbol: tp.symbol, poolAddress: tp.poolAddress || '' }))
     ];
 
     const holderCandidates = [];
     const seenCand = new Set();
-    for (const wm of winnerMints.slice(0, 7)) {
+    const pushCand = (addr, symbol, mint) => {
+      if (!addr || auditedSet.has(addr) || seenCand.has(addr)) return;
+      seenCand.add(addr);
+      holderCandidates.push({ address: addr, symbol, mint });
+    };
+
+    for (const wm of winnerMints.slice(0, 6)) {
       try {
-        const owners = await getHeliusTopHolders(wm.mint, settings.heliusApiKey, 12);
-        for (const o of owners) {
-          if (auditedSet.has(o) || seenCand.has(o)) continue;
-          seenCand.add(o);
-          holderCandidates.push({ address: o, symbol: wm.symbol, mint: wm.mint });
-        }
+        // Mine early/active traders from Helius Enhanced SWAP history on the pool/mint
+        const earlyTraders = await getHeliusPoolEarlyTraders(wm.poolAddress || wm.mint, settings.heliusApiKey, 10);
+        for (const tAddr of earlyTraders) pushCand(tAddr, wm.symbol, wm.mint);
       } catch {
-        // skip single mint error
+        // skip single pool trader error
+      }
+      try {
+        // Mine current top non-LP holders
+        const owners = await getHeliusTopHolders(wm.mint, settings.heliusApiKey, 10);
+        for (const o of owners) pushCand(o, wm.symbol, wm.mint);
+      } catch {
+        // skip single mint holder error
       }
     }
 
-    // 2. Fallback to existing unaudited wallets in DB if needed
+    // 2. Fallback to existing unaudited wallets in DB (manual imports always audited first!)
     const dbCandidates = db.prepare(`
       SELECT address FROM wallets
       WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND (audited_at IS NULL OR audited_at < ?)
@@ -639,11 +658,16 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
       LIMIT ?
     `).all(staleCutoff, maxHeliusAudits);
     for (const row of dbCandidates) {
-      if (!auditedSet.has(row.address) && !seenCand.has(row.address)) {
-        seenCand.add(row.address);
-        holderCandidates.push({ address: row.address, symbol: '', mint: '' });
-      }
+      pushCand(row.address, '', '');
     }
+
+    // Prioritize manually imported unaudited wallets ahead of auto-mined candidates
+    const manualUnaudited = new Set(
+      db.prepare("SELECT address FROM wallets WHERE COALESCE(chain, 'solana') = 'solana' AND is_manual = 1 AND is_banned = 0 AND (audited_at IS NULL OR audited_at < ?)")
+        .all(staleCutoff)
+        .map((r) => r.address)
+    );
+    holderCandidates.sort((a, b) => Number(manualUnaudited.has(b.address)) - Number(manualUnaudited.has(a.address)));
 
     for (const cand of holderCandidates.slice(0, maxHeliusAudits)) {
       try {
@@ -673,12 +697,133 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
 }
 
 /**
- * Check which tracked smart wallets are active inside a token's current pool trades,
+ * Wallet-First 2.0 (Reverse Tracking):
+ * Directly polls latest SWAP buys of our top proven Tier-S/A Solana wallets via Helius,
+ * writes them into wallet_trades, and discovers convergent smart buys BEFORE DexScreener trending.
+ */
+async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
+  const c = normalizeChain(chain);
+  if (c !== 'solana') return { walletsChecked: 0, buysRecorded: 0, discoveredMints: [], convergentMints: [] };
+  const settings = getSettings();
+  if (!settings.heliusApiKey) return { walletsChecked: 0, buysRecorded: 0, discoveredMints: [], convergentMints: [] };
+
+  const meta = CHAIN_META[c];
+  const topWallets = db.prepare(`
+    SELECT address, label, tier, pnl_sol, score
+    FROM wallets
+    WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND tier IN ('S', 'A', 'CEX')
+      AND (is_manual = 1 OR audited_at IS NOT NULL)
+    ORDER BY is_manual DESC, CASE tier WHEN 'S' THEN 1 WHEN 'CEX' THEN 2 ELSE 3 END, COALESCE(pnl_sol, 0) DESC, score DESC
+    LIMIT ?
+  `).all(maxWallets);
+
+  if (!topWallets.length) return { walletsChecked: 0, buysRecorded: 0, discoveredMints: [], convergentMints: [] };
+
+  const cutoffSec = Math.floor((Date.now() - 6 * 3600 * 1000) / 1000);
+  const insertTrade = db.prepare(`
+    INSERT OR IGNORE INTO wallet_trades (tx_hash, wallet, mint, symbol, kind, usd_value, mcap_at_trade, ts, chain)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'solana')
+  `);
+  const updateWalletLast = db.prepare(`
+    UPDATE wallets SET last_token_mint = ?, last_seen_at = MAX(COALESCE(last_seen_at, 0), ?)
+    WHERE address = ?
+  `);
+
+  const buyersByMint = new Map();
+  let walletsChecked = 0;
+  let buysRecorded = 0;
+
+  for (const w of topWallets) {
+    let swaps = [];
+    try {
+      swaps = await getHeliusWalletSwaps(w.address, settings.heliusApiKey, 20);
+      walletsChecked++;
+    } catch {
+      continue;
+    }
+    if (!swaps.length) continue;
+
+    let newestBuyMint = null;
+    let newestBuyTs = 0;
+
+    for (const tx of swaps) {
+      const tsSec = Number(tx.timestamp || 0);
+      if (tsSec < cutoffSec) continue;
+      const tsMs = tsSec * 1000;
+      const transfers = tx.tokenTransfers || [];
+
+      let receivedMint = null;
+      let soldMint = null;
+      let stableSpent = 0;
+      let stableReceived = 0;
+
+      for (const tf of transfers) {
+        const mint = tf.mint;
+        const amt = Number(tf.tokenAmount || 0);
+        if (!mint || !(amt > 0)) continue;
+        const isStable = mint === 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' || mint === 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
+        if (tf.toUserAccount === w.address) {
+          if (isStable) stableReceived += amt;
+          else if (!BLACKLIST_MINTS.has(mint) && !isBlacklistedMint(mint, 'solana')) receivedMint = mint;
+        } else if (tf.fromUserAccount === w.address) {
+          if (isStable) stableSpent += amt;
+          else if (!BLACKLIST_MINTS.has(mint) && !isBlacklistedMint(mint, 'solana')) soldMint = mint;
+        }
+      }
+
+      const acc = (tx.accountData || []).find((a) => a.account === w.address);
+      const solDelta = Number(acc?.nativeBalanceChange || 0) / 1e9;
+      const sig = tx.signature || `${w.address}:${tsMs}`;
+
+      if (receivedMint && (solDelta < -0.05 || stableSpent >= 20)) {
+        const usdEst = stableSpent >= 20 ? stableSpent : Math.abs(solDelta) * meta.approxNativeUsd;
+        if (usdEst >= 50) {
+          const info = insertTrade.run(`wf:${sig}:${receivedMint.slice(0, 8)}`, w.address, receivedMint, '', 'buy', Number(usdEst.toFixed(2)), tsMs);
+          if (info.changes > 0) buysRecorded++;
+          if (!buyersByMint.has(receivedMint)) buyersByMint.set(receivedMint, new Set());
+          buyersByMint.get(receivedMint).add(w.address);
+          if (tsMs > newestBuyTs) {
+            newestBuyTs = tsMs;
+            newestBuyMint = receivedMint;
+          }
+        }
+      } else if (soldMint && (solDelta > 0.05 || stableReceived >= 20)) {
+        const usdEst = stableReceived >= 20 ? stableReceived : Math.abs(solDelta) * meta.approxNativeUsd;
+        if (usdEst >= 50) {
+          insertTrade.run(`wf:${sig}:${soldMint.slice(0, 8)}`, w.address, soldMint, '', 'sell', Number(usdEst.toFixed(2)), tsMs);
+        }
+      }
+    }
+
+    if (newestBuyMint && newestBuyTs > 0) {
+      updateWalletLast.run(newestBuyMint, newestBuyTs, w.address);
+    }
+  }
+
+  const discoveredMints = [...buyersByMint.keys()];
+  const convergentMints = [...buyersByMint.entries()]
+    .filter(([, set]) => set.size >= 2)
+    .map(([m]) => m);
+
+  if (discoveredMints.length) {
+    addLog(
+      'wallets',
+      `[SOL] Wallet-First 2.0: проверено ${walletsChecked} смартов → ${discoveredMints.length} свежих покупок` +
+        (convergentMints.length ? ` (🔥 совпадение 2+ смартов: ${convergentMints.length})` : '')
+    );
+  }
+  return { walletsChecked, buysRecorded, discoveredMints, convergentMints };
+}
+
+/**
+ * Check which tracked smart wallets are active inside a token's current pool trades
+ * AND recent 6h DB wallet_trades (including Wallet-First 2.0 Helius buys),
  * including live Holding/TP status and Conviction multiple.
  */
 function getTokenSmartActivity(mint, organicTrades, chain = 'solana') {
   const c = normalizeChain(chain);
   const meta = CHAIN_META[c];
+  const cleanMint = normalizeAddress(mint, c);
 
   // Only count manually added, Helius-audited, outcome-proven 2x+ winners, or multi-token Tier S/A wallets
   const activeWallets = db.prepare(`
@@ -706,6 +851,26 @@ function getTokenSmartActivity(mint, organicTrades, chain = 'solana') {
       f.sellUsd += t.volumeUsd;
     }
     if (t.ts > f.lastTs) f.lastTs = t.ts;
+  }
+
+  // Merge recent 6h DB wallet_trades (catches Wallet-First 2.0 Helius buys that scrolled off GeckoTerminal's last 15 trades)
+  const dbRecent = db.prepare(`
+    SELECT wallet, kind, SUM(usd_value) AS total_usd, MAX(ts) AS last_ts
+    FROM wallet_trades
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ? AND ts >= ?
+    GROUP BY wallet, kind
+  `).all(cleanMint, c, Date.now() - 6 * 3600 * 1000);
+  for (const r of dbRecent) {
+    const wAddr = normalizeAddress(r.wallet, c);
+    const info = walletMap.get(wAddr);
+    if (!info) continue;
+    if (!flows.has(wAddr)) {
+      flows.set(wAddr, { info, buyUsd: 0, sellUsd: 0, lastTs: 0, entryPrice: 0 });
+    }
+    const f = flows.get(wAddr);
+    if (r.kind === 'buy') f.buyUsd = Math.max(f.buyUsd, Number(r.total_usd || 0));
+    else if (r.kind === 'sell') f.sellUsd = Math.max(f.sellUsd, Number(r.total_usd || 0));
+    if (Number(r.last_ts || 0) > f.lastTs) f.lastTs = Number(r.last_ts);
   }
 
   const inside = [];
@@ -835,6 +1000,92 @@ function addManualWallet({ address, label, tier = 'S', role = 'Manual Smart', ch
   return db.prepare('SELECT * FROM wallets WHERE address = ?').get(clean);
 }
 
+function addBulkWallets(rawText, defaultTier = 'A', fallbackChain = 'solana') {
+  const text = String(rawText || '').trim();
+  if (!text) return { added: 0, solana: 0, bsc: 0, skipped: 0, addresses: [] };
+
+  const tier = ['S', 'A', 'CEX', 'WATCH'].includes(String(defaultTier || '').toUpperCase())
+    ? String(defaultTier).toUpperCase()
+    : 'A';
+
+  const seen = new Set();
+  const parsed = [];
+  const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+
+  for (const line of lines) {
+    // Support comma/semicolon-separated addresses on one line or "ADDRESS label" / "label ADDRESS"
+    const evmMatches = line.match(/0x[a-fA-F0-9]{40}/g) || [];
+    const solMatches = line.match(/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/g) || [];
+
+    if (evmMatches.length + solMatches.length === 1) {
+      const addrRaw = evmMatches[0] || solMatches[0];
+      const chain = evmMatches[0] ? 'bsc' : 'solana';
+      const clean = normalizeAddress(addrRaw, chain);
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      const restLabel = line
+        .replace(addrRaw, '')
+        .replace(/[,;|\t—–-]+/g, ' ')
+        .trim()
+        .slice(0, 32);
+      parsed.push({ address: clean, chain, label: restLabel });
+    } else {
+      for (const a of evmMatches) {
+        const clean = normalizeAddress(a, 'bsc');
+        if (!seen.has(clean)) { seen.add(clean); parsed.push({ address: clean, chain: 'bsc', label: '' }); }
+      }
+      for (const a of solMatches) {
+        if (a.startsWith('0x')) continue;
+        const clean = normalizeAddress(a, 'solana');
+        if (!seen.has(clean)) { seen.add(clean); parsed.push({ address: clean, chain: 'solana', label: '' }); }
+      }
+    }
+  }
+
+  const now = Date.now();
+  const stmt = db.prepare(`
+    INSERT INTO wallets (address, label, role, tier, source, is_manual, is_banned, score, created_at, last_seen_at, chain)
+    VALUES (?, ?, 'Imported Smart', ?, 'manual', 1, 0, 82, ?, ?, ?)
+    ON CONFLICT(address) DO UPDATE SET
+      label = CASE WHEN excluded.label != '' THEN excluded.label ELSE wallets.label END,
+      tier = excluded.tier,
+      is_manual = 1,
+      is_banned = 0,
+      ban_reason = NULL,
+      chain = excluded.chain
+  `);
+
+  let solCount = 0;
+  let bscCount = 0;
+  const solForAudit = [];
+
+  for (const item of parsed.slice(0, 150)) {
+    const label = item.label || `Import ${item.address.slice(0, 6)}..${item.address.slice(-4)}`;
+    stmt.run(item.address, label, tier, now, now, item.chain || normalizeChain(fallbackChain));
+    if (item.chain === 'bsc') bscCount++;
+    else {
+      solCount++;
+      solForAudit.push(item.address);
+    }
+  }
+
+  const added = solCount + bscCount;
+  if (added > 0) {
+    addLog('wallets', `Массовый импорт кошельков: +${added} (SOL: ${solCount}, BNB: ${bscCount}, тир ${tier})`);
+    const settings = getSettings();
+    if (settings.heliusApiKey && solForAudit.length) {
+      // Queue background Helius PnL verification for up to 10 imported Solana wallets
+      (async () => {
+        for (const addr of solForAudit.slice(0, 10)) {
+          try { await auditWalletWithHelius(addr, settings.heliusApiKey); } catch {}
+        }
+      })();
+    }
+  }
+
+  return { added, solana: solCount, bsc: bscCount, addresses: parsed.slice(0, 150).map((x) => x.address) };
+}
+
 function removeWallet(address) {
   db.prepare('DELETE FROM wallets WHERE address = ? OR LOWER(address) = LOWER(?)').run(address, address);
 }
@@ -870,8 +1121,10 @@ module.exports = {
   recalculateKeylessWallets,
   auditWalletWithHelius,
   runWalletDiscovery,
+  scanSmartWalletBuys,
   getTokenSmartActivity,
   addManualWallet,
+  addBulkWallets,
   removeWallet,
   getWalletStatsAndList
 };

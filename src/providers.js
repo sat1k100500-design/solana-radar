@@ -293,10 +293,14 @@ async function getBscSecurityReport(address) {
     const isBlacklisted = gp?.is_blacklisted === '1';
     const canTakeBack = gp?.can_take_back_ownership === '1';
     const hiddenOwner = gp?.hidden_owner === '1';
+    const ownerCanChangeBalance = gp?.owner_change_balance === '1';
+    const transferPausable = gp?.transfer_pausable === '1';
+    const cannotSellAll = gp?.cannot_sell_all === '1';
+    const slippageModifiable = gp?.slippage_modifiable === '1';
     const openSource = gp ? gp.is_open_source === '1' : (hp?.contractCode?.openSource !== false);
 
     const ownerAddr = String(gp?.owner_address || '').toLowerCase();
-    const ownerRenounced = ZERO_OR_DEAD.has(ownerAddr) && !hiddenOwner && !canTakeBack;
+    const ownerRenounced = ZERO_OR_DEAD.has(ownerAddr) && !hiddenOwner && !canTakeBack && !ownerCanChangeBalance;
 
     // Calculate non-contract, non-dead Top-10 holders % from GoPlus
     let top10Pct = -1;
@@ -318,29 +322,41 @@ async function getBscSecurityReport(address) {
     const creatorPct = Number(((Number(gp?.creator_percent || 0)) * 100).toFixed(2));
 
     let devStatus = ownerRenounced ? 'Renounced (CTO)' : 'Sold (Owner Active)';
-    if (creatorPct >= 5) devStatus = `Holds ${creatorPct.toFixed(1)}%`;
+    if (ownerCanChangeBalance) devStatus = 'DANGER: Can Change Balance';
+    else if (hiddenOwner) devStatus = 'DANGER: Hidden Owner';
+    else if (creatorPct >= 5) devStatus = `Holds ${creatorPct.toFixed(1)}%`;
     else if (creatorPct >= 0.2) devStatus = `Holds ${creatorPct.toFixed(2)}%`;
 
     const risks = [];
     if (isHoneypot) risks.push({ name: 'Honeypot detected', level: 'danger', value: 'Cannot sell' });
+    if (ownerCanChangeBalance) risks.push({ name: 'Owner can change balance', level: 'danger', value: 'Yes' });
+    if (hiddenOwner) risks.push({ name: 'Hidden owner', level: 'danger', value: 'Yes' });
+    if (canTakeBack) risks.push({ name: 'Can reclaim ownership', level: 'danger', value: 'Yes' });
+    if (transferPausable) risks.push({ name: 'Transfer pausable', level: 'danger', value: 'Can freeze trades' });
+    if (cannotSellAll) risks.push({ name: 'Cannot sell all', level: 'danger', value: 'Sell restricted' });
     if (sellTax > 0 || buyTax > 0) risks.push({ name: 'Trade Tax', level: (sellTax > 5 || buyTax > 5) ? 'danger' : 'warn', value: `${buyTax}% / ${sellTax}%` });
+    if (slippageModifiable) risks.push({ name: 'Tax modifiable', level: 'warn', value: 'Owner can raise tax' });
     if (isMintable) risks.push({ name: 'Mintable contract', level: 'danger', value: 'Owner can mint' });
     if (isProxy) risks.push({ name: 'Proxy contract', level: 'danger', value: 'Upgradeable' });
     if (isBlacklisted) risks.push({ name: 'Blacklist function', level: 'danger', value: 'Can block wallets' });
-    if (hiddenOwner) risks.push({ name: 'Hidden owner', level: 'warn', value: 'Yes' });
-    if (canTakeBack) risks.push({ name: 'Can reclaim ownership', level: 'warn', value: 'Yes' });
     if (!openSource) risks.push({ name: 'Unverified contract', level: 'warn', value: 'Not open-source' });
 
     return {
       chain: 'bsc',
       mintAuthority: isMintable ? 'mintable' : null,
-      freezeAuthority: isBlacklisted ? 'blacklist' : null,
+      freezeAuthority: (isBlacklisted || transferPausable) ? 'blacklist' : null,
       isHoneypot,
       buyTax,
       sellTax,
       isMintable,
       isProxy,
       isBlacklisted,
+      hiddenOwner,
+      canTakeBack,
+      ownerCanChangeBalance,
+      transferPausable,
+      cannotSellAll,
+      slippageModifiable,
       openSource,
       ownerRenounced,
       totalHolders,
@@ -349,7 +365,9 @@ async function getBscSecurityReport(address) {
       creatorPct,
       devStatus,
       insidersCount: 0,
-      scoreNorm: isHoneypot ? 100 : Math.min(100, Math.round(sellTax * 3 + (isMintable ? 30 : 0) + (isProxy ? 25 : 0))),
+      scoreNorm: (isHoneypot || ownerCanChangeBalance) ? 100 : Math.min(100, Math.round(
+        sellTax * 3 + (isMintable ? 30 : 0) + (isProxy ? 25 : 0) + (hiddenOwner ? 35 : 0) + (transferPausable ? 30 : 0) + (cannotSellAll ? 30 : 0)
+      )),
       risks
     };
   });
@@ -424,6 +442,37 @@ async function getHeliusTopHolders(mint, apiKey, maxCount = 15) {
   });
 }
 
+/**
+ * Fetch unique active trader wallets (feePayer) who swapped on a winning Solana pool/mint via Helius Enhanced TX API.
+ * Catches early dip-buyers and profit-takers who already exited the current top-20 holders list.
+ */
+async function getHeliusPoolEarlyTraders(poolOrMint, apiKey, maxCount = 15) {
+  if (!poolOrMint || !apiKey) return [];
+  return cached(`helius:traders:${poolOrMint}`, 600_000, async () => {
+    const url = `https://api.helius.xyz/v0/addresses/${poolOrMint}/transactions?api-key=${encodeURIComponent(apiKey)}&type=SWAP&limit=50`;
+    const txs = await heliusLimiter.schedule(() => fetchJson(url));
+    if (!Array.isArray(txs) || !txs.length) return [];
+
+    const stats = new Map();
+    for (const tx of txs) {
+      const w = tx?.feePayer;
+      if (!w || w.length < 32 || w.length > 48) continue;
+      if (!stats.has(w)) stats.set(w, { count: 0, solVolume: 0 });
+      const st = stats.get(w);
+      st.count++;
+      const nativeChange = (tx.accountData || []).find((a) => a.account === w)?.nativeBalanceChange || 0;
+      st.solVolume += Math.abs(nativeChange) / 1e9;
+    }
+
+    // Filter out obvious HFT spam (>8 swaps in a single 50-tx window) and dust (<0.3 SOL total volume)
+    return [...stats.entries()]
+      .filter(([, st]) => st.count <= 8 && st.solVolume >= 0.3)
+      .sort((a, b) => b[1].solVolume - a[1].solVolume)
+      .slice(0, maxCount)
+      .map(([w]) => w);
+  });
+}
+
 module.exports = {
   getDexCandidateMints,
   getDexTokensBatch,
@@ -436,5 +485,6 @@ module.exports = {
   getTokenSecurityReport,
   getHeliusWalletSwaps,
   getHeliusWalletFunding,
-  getHeliusTopHolders
+  getHeliusTopHolders,
+  getHeliusPoolEarlyTraders
 };
