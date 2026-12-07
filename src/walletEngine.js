@@ -1,11 +1,13 @@
 const { db, getSettings, addLog } = require('./db');
 const { BLACKLIST_MINTS, KNOWN_CEX_WALLETS, CHAIN_META, normalizeChain, normalizeAddress } = require('./config');
 const {
+  getDexCandidateMints,
   getGeckoPools,
   getGeckoPoolTrades,
   getDexTokensBatch,
   getHeliusWalletSwaps,
-  getHeliusWalletFunding
+  getHeliusWalletFunding,
+  getHeliusTopHolders
 } = require('./providers');
 
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
@@ -415,7 +417,8 @@ async function auditWalletWithHelius(address, apiKey) {
     }
   }
 
-  const spanDays = Math.max(1, (maxTs - minTs) / (24 * 3600 * 1000));
+  const spanHours = Math.max(0.1, (maxTs - minTs) / (3600 * 1000));
+  const spanDays = Math.max(1, spanHours / 24);
   const tradesPerDay = Number((swaps.length / spanDays).toFixed(1));
   const avgHoldMin = holdMins.length
     ? Number((holdMins.reduce((a, b) => a + b, 0) / holdMins.length).toFixed(1))
@@ -435,7 +438,7 @@ async function auditWalletWithHelius(address, apiKey) {
   let cexName = null;
   try {
     const transfers = await getHeliusWalletFunding(address, apiKey);
-    if (Array.isArray(transfers) && transfers.length <= 10) {
+    if (Array.isArray(transfers) && transfers.length <= 12) {
       for (const tx of transfers) {
         for (const nt of tx.nativeTransfers || []) {
           if (nt.toUserAccount === address && KNOWN_CEX_WALLETS[nt.fromUserAccount]) {
@@ -455,48 +458,68 @@ async function auditWalletWithHelius(address, apiKey) {
   let isBanned = 0;
   let banReason = null;
 
-  if (tradesPerDay > 28) {
+  if ((swaps.length >= 75 && spanHours < 3) || tradesPerDay > 120) {
     tier = 'BANNED';
     role = 'Spam Bot';
     isBanned = 1;
-    banReason = `Too many swaps/day (${tradesPerDay})`;
-  } else if (holdMins.length >= 3 && avgHoldMin < 12) {
+    banReason = swaps.length >= 75 && spanHours < 3
+      ? `HFT bot (${swaps.length} swaps in ${spanHours.toFixed(1)}h)`
+      : `Too many swaps/day (${tradesPerDay})`;
+  } else if (holdMins.length >= 3 && avgHoldMin < 10) {
     tier = 'BANNED';
     role = 'Sniper/Scalp Bot';
     isBanned = 1;
     banReason = `Avg hold too short (${avgHoldMin}m)`;
-  } else if (cexName && swaps.length <= 8 && avgBetSol >= 5) {
+  } else if (cexName && swaps.length <= 12 && avgBetSol >= 3) {
     tier = 'CEX';
     role = `Fresh ${cexName}`;
-  } else if (closedRois.length >= 4 && winrate >= 52 && medianX >= 2.0 && avgBetSol >= 1.2) {
+  } else if (
+    (closedRois.length >= 4 && winrate >= 48 && medianX >= 1.8 && avgBetSol >= 1.0 && realizedPnlSol >= 3) ||
+    (closedRois.length >= 3 && avgHoldMin >= 20 && realizedPnlSol >= 20 && medianX >= 2.0)
+  ) {
     tier = 'S';
-    role = 'Dip Buyer';
-  } else if (closedRois.length >= 3 && winrate >= 44 && medianX >= 1.5 && avgBetSol >= 0.8) {
+    role = realizedPnlSol >= 20 ? 'PnL Monster' : 'Dip Buyer';
+  } else if (
+    (closedRois.length >= 3 && winrate >= 42 && medianX >= 1.5 && avgBetSol >= 0.7 && realizedPnlSol > 0) ||
+    (closedRois.length >= 2 && winrate >= 50 && medianX >= 1.8 && avgBetSol >= 1.0 && realizedPnlSol >= 1.5) ||
+    (closedRois.length >= 3 && avgHoldMin >= 20 && realizedPnlSol >= 10 && medianX >= 1.5)
+  ) {
     tier = 'A';
-    role = 'Accumulator';
+    role = realizedPnlSol >= 10 ? 'Asymmetric Pro' : 'Accumulator';
   }
 
   const score = isBanned
     ? 0
     : Math.min(100, Math.round(winrate * 0.65 + Math.min(35, medianX * 11)));
 
+  const nowTs = Date.now();
+  const short = `${address.slice(0, 4)}..${address.slice(-4)}`;
   db.prepare(`
-    UPDATE wallets SET
-      role = CASE WHEN is_manual = 1 THEN role ELSE ? END,
-      tier = CASE WHEN is_manual = 1 THEN tier ELSE ? END,
+    INSERT INTO wallets (
+      address, label, role, tier, source, winrate, median_x, avg_hold_min,
+      avg_bet_sol, trades_per_day, pnl_sol, score, is_banned, ban_reason,
+      tokens_hit, audited_at, last_seen_at, created_at, chain
+    ) VALUES (?, ?, ?, ?, 'helius', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'solana')
+    ON CONFLICT(address) DO UPDATE SET
+      role = CASE WHEN wallets.is_manual = 1 THEN wallets.role ELSE excluded.role END,
+      tier = CASE WHEN wallets.is_manual = 1 THEN wallets.tier ELSE excluded.tier END,
       source = 'helius',
-      winrate = ?,
-      median_x = ?,
-      avg_hold_min = ?,
-      avg_bet_sol = ?,
-      trades_per_day = ?,
-      pnl_sol = ?,
-      score = ?,
-      is_banned = CASE WHEN is_manual = 1 THEN 0 ELSE ? END,
-      ban_reason = CASE WHEN is_manual = 1 THEN NULL ELSE ? END,
-      audited_at = ?
-    WHERE address = ?
+      winrate = excluded.winrate,
+      median_x = excluded.median_x,
+      avg_hold_min = excluded.avg_hold_min,
+      avg_bet_sol = excluded.avg_bet_sol,
+      trades_per_day = excluded.trades_per_day,
+      pnl_sol = excluded.pnl_sol,
+      score = excluded.score,
+      tokens_hit = MAX(COALESCE(wallets.tokens_hit, 0), excluded.tokens_hit),
+      is_banned = CASE WHEN wallets.is_manual = 1 THEN 0 ELSE excluded.is_banned END,
+      ban_reason = CASE WHEN wallets.is_manual = 1 THEN NULL ELSE excluded.ban_reason END,
+      audited_at = excluded.audited_at,
+      last_seen_at = MAX(COALESCE(wallets.last_seen_at, 0), excluded.last_seen_at),
+      chain = COALESCE(wallets.chain, 'solana')
   `).run(
+    address,
+    `Smart ${short}`,
     role,
     tier,
     winrate,
@@ -508,41 +531,57 @@ async function auditWalletWithHelius(address, apiKey) {
     score,
     isBanned,
     banReason,
-    Date.now(),
-    address
+    byMint.size,
+    nowTs,
+    nowTs,
+    nowTs
   );
 
-  return { address, tier, role, winrate, medianX, avgHoldMin, avgBetSol, tradesPerDay, pnlSol: realizedPnlSol };
+  return { address, tier, role, winrate, medianX, avgHoldMin, avgBetSol, tradesPerDay, pnlSol: Number(realizedPnlSol.toFixed(2)), closedCount: closedRois.length };
 }
 
 /**
- * Full wallet discovery pass per chain.
+ * Full wallet discovery pass per chain — prioritizes biggest pumpers/winners
+ * and (on Solana with Helius key) mines top non-LP holders of recent 2x-20x winners.
  */
-async function runWalletDiscovery(chain = 'solana') {
+async function runWalletDiscovery(chain = 'solana', options = {}) {
   const c = normalizeChain(chain);
   const meta = CHAIN_META[c];
   const settings = getSettings();
-  addLog('wallets', `[${meta.label}] Запуск цикла поиска смарт-кошельков...`);
+  const maxHeliusAudits = Number(options.maxHeliusAudits || 12);
+  addLog('wallets', `[${meta.label}] Запуск цикла поиска смарт-кошельков по победителям...`);
 
   const pools = await getGeckoPools(c);
-  const dexMap = await getDexTokensBatch(pools.map((p) => p.mint), c);
+  const dexMints = await getDexCandidateMints(c);
+  const allMints = [...new Set([...pools.map((p) => p.mint), ...dexMints])];
+  const dexMap = await getDexTokensBatch(allMints, c);
+  const poolByMint = new Map(pools.map((p) => [p.mint, p]));
 
   const targetPools = [];
-  for (const p of pools) {
-    const pair = dexMap.get(p.mint);
-    const mcap = Number(pair?.marketCap || pair?.fdv || p.fdvUsd || 0);
-    const liq = Number(pair?.liquidity?.usd || p.reserveUsd || 0);
+  for (const m of allMints) {
+    const pair = dexMap.get(m);
+    const gp = poolByMint.get(m);
+    const mcap = Number(pair?.marketCap || pair?.fdv || gp?.fdvUsd || 0);
+    const liq = Number(pair?.liquidity?.usd || gp?.reserveUsd || 0);
     const ch1h = Number(pair?.priceChange?.h1 || 0);
     const ch6h = Number(pair?.priceChange?.h6 || 0);
-    if (mcap >= 60000 && mcap <= 5000000 && liq >= 15000 && (ch1h >= 2 || ch6h >= 10 || targetPools.length < 4)) {
+    const ch24h = Number(pair?.priceChange?.h24 || 0);
+    const bestGain = Math.max(ch24h, ch6h, ch1h);
+    const poolAddr = pair?.pairAddress || gp?.poolAddress || '';
+    if (!poolAddr) continue;
+    if (mcap >= 150000 && mcap <= 15000000 && liq >= 20000 && bestGain >= 20) {
       targetPools.push({
-        mint: p.mint,
-        poolAddress: pair?.pairAddress || p.poolAddress,
-        symbol: pair?.baseToken?.symbol || p.name.split('/')[0]?.trim() || 'TOKEN',
-        mcap
+        mint: m,
+        poolAddress: poolAddr,
+        symbol: pair?.baseToken?.symbol || gp?.name?.split('/')[0]?.trim() || 'TOKEN',
+        mcap,
+        bestGain
       });
     }
   }
+
+  // Sort by biggest real price gainers first so we mine winners, not flat/dying pools
+  targetPools.sort((a, b) => b.bestGain - a.bestGain);
 
   let tradesSaved = 0;
   const inspected = targetPools.slice(0, 6);
@@ -556,29 +595,81 @@ async function runWalletDiscovery(chain = 'solana') {
   const keylessRes = recalculateKeylessWallets(c);
 
   let heliusAudited = 0;
+  let heliusPromoted = 0;
+  let heliusBanned = 0;
   if (c === 'solana' && settings.heliusApiKey) {
     const staleCutoff = Date.now() - 24 * 3600 * 1000;
-    const toAudit = db.prepare(`
+    const auditedSet = new Set(
+      db.prepare("SELECT address FROM wallets WHERE COALESCE(chain, 'solana') = 'solana' AND (is_banned = 1 OR audited_at >= ?)")
+        .all(staleCutoff)
+        .map((r) => r.address)
+    );
+
+    // 1. Collect top non-LP holders from top pumpers + our own 2x+ journal winners
+    const journalWinners = db.prepare(`
+      SELECT DISTINCT mint, symbol FROM signal_journal
+      WHERE COALESCE(chain, 'solana') = 'solana' AND max_x >= 1.8
+      ORDER BY max_x DESC LIMIT 4
+    `).all();
+    const winnerMints = [
+      ...journalWinners.map((w) => ({ mint: w.mint, symbol: w.symbol })),
+      ...targetPools.slice(0, 6).map((tp) => ({ mint: tp.mint, symbol: tp.symbol }))
+    ];
+
+    const holderCandidates = [];
+    const seenCand = new Set();
+    for (const wm of winnerMints.slice(0, 7)) {
+      try {
+        const owners = await getHeliusTopHolders(wm.mint, settings.heliusApiKey, 12);
+        for (const o of owners) {
+          if (auditedSet.has(o) || seenCand.has(o)) continue;
+          seenCand.add(o);
+          holderCandidates.push({ address: o, symbol: wm.symbol, mint: wm.mint });
+        }
+      } catch {
+        // skip single mint error
+      }
+    }
+
+    // 2. Fallback to existing unaudited wallets in DB if needed
+    const dbCandidates = db.prepare(`
       SELECT address FROM wallets
       WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND (audited_at IS NULL OR audited_at < ?)
       ORDER BY is_manual DESC, tokens_hit DESC, total_buy_usd DESC
-      LIMIT 6
-    `).all(staleCutoff);
+      LIMIT ?
+    `).all(staleCutoff, maxHeliusAudits);
+    for (const row of dbCandidates) {
+      if (!auditedSet.has(row.address) && !seenCand.has(row.address)) {
+        seenCand.add(row.address);
+        holderCandidates.push({ address: row.address, symbol: '', mint: '' });
+      }
+    }
 
-    for (const row of toAudit) {
+    for (const cand of holderCandidates.slice(0, maxHeliusAudits)) {
       try {
-        await auditWalletWithHelius(row.address, settings.heliusApiKey);
-        heliusAudited++;
+        const res = await auditWalletWithHelius(cand.address, settings.heliusApiKey);
+        if (res) {
+          heliusAudited++;
+          if (['S', 'A', 'CEX'].includes(res.tier)) {
+            heliusPromoted++;
+            if (cand.symbol) {
+              db.prepare('UPDATE wallets SET last_token_symbol = COALESCE(NULLIF(last_token_symbol, ""), ?), last_token_mint = COALESCE(NULLIF(last_token_mint, ""), ?) WHERE address = ?')
+                .run(cand.symbol, cand.mint, cand.address);
+            }
+          } else if (res.tier === 'BANNED') {
+            heliusBanned++;
+          }
+        }
       } catch (err) {
-        addLog('wallets', `Ошибка Helius аудита ${row.address.slice(0, 6)}: ${err.message}`, 'warn');
+        addLog('wallets', `Ошибка Helius аудита ${cand.address.slice(0, 6)}: ${err.message}`, 'warn');
       }
     }
   }
 
-  const msg = `[${meta.label}] Поиск кошельков завершен: ${inspected.length} пулов, +${tradesSaved} свопов, кандидатов ${keylessRes.candidatesEvaluated}, в Tier S/A: ${keylessRes.promoted}` +
-    (heliusAudited ? `, Helius аудит: ${heliusAudited}` : ' (keyless-майнинг)');
+  const msg = `[${meta.label}] Поиск кошельков завершен: ${inspected.length} топ-пулов, +${tradesSaved} свопов` +
+    (heliusAudited ? `, Helius аудит: ${heliusAudited} (в Tier S/A/CEX: +${heliusPromoted}, бан: ${heliusBanned})` : `, кандидатов ${keylessRes.candidatesEvaluated}`);
   addLog('wallets', msg);
-  return { chain: c, poolsInspected: inspected.length, tradesSaved, ...keylessRes, heliusAudited };
+  return { chain: c, poolsInspected: inspected.length, tradesSaved, ...keylessRes, heliusAudited, heliusPromoted, heliusBanned };
 }
 
 /**

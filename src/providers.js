@@ -381,6 +381,49 @@ async function getHeliusWalletFunding(wallet, apiKey) {
   });
 }
 
+/**
+ * Fetch top token holder owner wallets for a Solana mint via Helius RPC.
+ * Filters out the largest account (typically the AMM/LP vault) and deduplicates owners.
+ */
+async function getHeliusTopHolders(mint, apiKey, maxCount = 15) {
+  if (!mint || !apiKey) return [];
+  return cached(`helius:holders:${mint}`, 600_000, async () => {
+    const rpcUrl = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(apiKey)}`;
+    const rpcCall = (method, params) => heliusLimiter.schedule(async () => {
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+      });
+      if (!res.ok) return null;
+      return res.json();
+    });
+
+    const largest = await rpcCall('getTokenLargestAccounts', [mint]);
+    const accounts = largest?.result?.value || [];
+    if (!accounts.length) return [];
+
+    // Skip index 0 (usually LP/bonding vault) and inspect next up to 18 token accounts
+    const taAddrs = accounts.slice(1, 1 + Math.max(maxCount, 18)).map((a) => a.address).filter(Boolean);
+    if (!taAddrs.length) return [];
+
+    const infoRes = await rpcCall('getMultipleAccounts', [taAddrs, { encoding: 'jsonParsed' }]);
+    const infos = infoRes?.result?.value || [];
+    const owners = [];
+    const seen = new Set();
+    for (const acc of infos) {
+      const owner = acc?.data?.parsed?.info?.owner;
+      if (!owner || seen.has(owner)) continue;
+      // Skip known Raydium / Pump / Meteora / System authority prefixes if obviously program vaults
+      if (owner === '5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1') continue; // Raydium Auth V4
+      seen.add(owner);
+      owners.push(owner);
+      if (owners.length >= maxCount) break;
+    }
+    return owners;
+  });
+}
+
 module.exports = {
   getDexCandidateMints,
   getDexTokensBatch,
@@ -392,5 +435,6 @@ module.exports = {
   getBscSecurityReport,
   getTokenSecurityReport,
   getHeliusWalletSwaps,
-  getHeliusWalletFunding
+  getHeliusWalletFunding,
+  getHeliusTopHolders
 };
