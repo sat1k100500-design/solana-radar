@@ -1,0 +1,12 @@
+{
+  "name": "solana-radar",
+  "version": "1.0.0",
+  "description": "Personal Solana Mid-Cap Reversal & Smart Wallet Radar",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

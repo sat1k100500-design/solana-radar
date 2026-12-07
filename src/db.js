@@ -1,0 +1,208 @@
+const fs = require('node:fs');
+const { DatabaseSync } = require('node:sqlite');
+const { DATA_DIR, DB_PATH, DEFAULT_SETTINGS } = require('./config');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA synchronous = NORMAL;');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS signals (
+    mint TEXT PRIMARY KEY,
+    pool_address TEXT,
+    symbol TEXT,
+    name TEXT,
+    dex_id TEXT,
+    stream TEXT,
+    stream_label TEXT,
+    score INTEGER,
+    mcap REAL,
+    ath_mcap REAL,
+    drawdown_pct REAL,
+    liquidity REAL,
+    volume_5m REAL,
+    volume_1h REAL,
+    volume_24h REAL,
+    price_usd REAL,
+    price_change_1h REAL,
+    price_change_6h REAL,
+    age_hours REAL,
+    cvd_pct REAL,
+    unique_buyers INTEGER,
+    unique_sellers INTEGER,
+    avg_buy_usd REAL,
+    wash_filtered INTEGER,
+    top10_pct REAL,
+    total_holders INTEGER,
+    holders_delta INTEGER,
+    dev_status TEXT,
+    insiders_count INTEGER,
+    rug_score REAL,
+    base_status TEXT,
+    smart_wallets_count INTEGER,
+    smart_summary TEXT,
+    status TEXT DEFAULT 'ACTIVE',
+    reject_reason TEXT,
+    payload_json TEXT,
+    first_seen_at INTEGER,
+    updated_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS token_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mint TEXT NOT NULL,
+    mcap REAL,
+    price_usd REAL,
+    liquidity REAL,
+    volume_1h REAL,
+    total_holders INTEGER,
+    ts INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_snapshots_mint_ts ON token_snapshots(mint, ts);
+
+  CREATE TABLE IF NOT EXISTS wallets (
+    address TEXT PRIMARY KEY,
+    label TEXT,
+    role TEXT DEFAULT 'Dip Buyer',
+    tier TEXT DEFAULT 'WATCH',
+    source TEXT DEFAULT 'gecko',
+    winrate REAL,
+    median_x REAL,
+    avg_hold_min REAL,
+    avg_bet_sol REAL,
+    trades_per_day REAL,
+    pnl_sol REAL,
+    tokens_hit INTEGER DEFAULT 0,
+    total_buy_usd REAL DEFAULT 0,
+    total_sell_usd REAL DEFAULT 0,
+    score REAL DEFAULT 0,
+    is_manual INTEGER DEFAULT 0,
+    is_banned INTEGER DEFAULT 0,
+    ban_reason TEXT,
+    last_token_symbol TEXT,
+    last_token_mint TEXT,
+    last_seen_at INTEGER,
+    audited_at INTEGER,
+    created_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS wallet_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    wallet TEXT NOT NULL,
+    mint TEXT NOT NULL,
+    symbol TEXT,
+    pool_address TEXT,
+    kind TEXT NOT NULL,
+    usd_value REAL,
+    sol_value REAL,
+    price_usd REAL,
+    mcap_at_trade REAL,
+    block_number INTEGER,
+    tx_hash TEXT,
+    ts INTEGER NOT NULL,
+    UNIQUE(tx_hash, wallet, mint, kind)
+  );
+  CREATE INDEX IF NOT EXISTS idx_wt_wallet_ts ON wallet_trades(wallet, ts);
+  CREATE INDEX IF NOT EXISTS idx_wt_mint_ts ON wallet_trades(mint, ts);
+
+  CREATE TABLE IF NOT EXISTS signal_journal (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mint TEXT NOT NULL,
+    symbol TEXT,
+    stream TEXT,
+    stream_label TEXT,
+    score INTEGER,
+    entry_mcap REAL,
+    entry_price REAL,
+    current_mcap REAL,
+    peak_mcap REAL,
+    min_mcap REAL,
+    max_x REAL DEFAULT 1.0,
+    max_dd_pct REAL DEFAULT 0,
+    smart_count INTEGER DEFAULT 0,
+    is_favorite INTEGER DEFAULT 0,
+    factors_json TEXT,
+    verdict TEXT DEFAULT 'ACTIVE',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    closed_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_journal_created ON signal_journal(created_at);
+
+  CREATE TABLE IF NOT EXISTS favorites (
+    mint TEXT PRIMARY KEY,
+    symbol TEXT,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS scan_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    level TEXT NOT NULL,
+    module TEXT NOT NULL,
+    message TEXT NOT NULL,
+    ts INTEGER NOT NULL
+  );
+`);
+
+// Safe migrations for existing DB files
+for (const sql of [
+  'ALTER TABLE signal_journal ADD COLUMN is_favorite INTEGER DEFAULT 0',
+  'ALTER TABLE signal_journal ADD COLUMN factors_json TEXT'
+]) {
+  try { db.exec(sql); } catch {}
+}
+
+function getSettings() {
+  const rows = db.prepare('SELECT key, value FROM settings').all();
+  const out = { ...DEFAULT_SETTINGS };
+  for (const row of rows) {
+    try {
+      out[row.key] = JSON.parse(row.value);
+    } catch {
+      out[row.key] = row.value;
+    }
+  }
+  return out;
+}
+
+function saveSettings(partial) {
+  const current = getSettings();
+  const merged = { ...current, ...partial };
+  const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  for (const [k, v] of Object.entries(merged)) {
+    if (k in DEFAULT_SETTINGS) {
+      stmt.run(k, JSON.stringify(v));
+    }
+  }
+  return getSettings();
+}
+
+function addLog(moduleName, message, level = 'info') {
+  db.prepare('INSERT INTO scan_logs (level, module, message, ts) VALUES (?, ?, ?, ?)').run(
+    level,
+    moduleName,
+    String(message).slice(0, 500),
+    Date.now()
+  );
+  // Keep last 200 log entries
+  db.exec('DELETE FROM scan_logs WHERE id NOT IN (SELECT id FROM scan_logs ORDER BY id DESC LIMIT 200)');
+}
+
+function getLogs(limit = 60) {
+  return db.prepare('SELECT * FROM scan_logs ORDER BY id DESC LIMIT ?').all(limit);
+}
+
+module.exports = {
+  db,
+  getSettings,
+  saveSettings,
+  addLog,
+  getLogs
+};

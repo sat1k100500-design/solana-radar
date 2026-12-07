@@ -1,0 +1,2316 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#F2F2F7" />
+<title>Solana Mid-Cap Radar — Reversal & Smart Wallets</title>
+<style>
+  :root, [data-theme="light"] {
+    color-scheme: light;
+    --bg: #F2F2F7;
+    --card: #FFFFFF;
+    --secondary: #F7F7FA;
+    --muted: #E8E8ED;
+    --seg-bg: rgba(118, 118, 128, 0.12);
+    --seg-active: #FFFFFF;
+    --border: rgba(60, 60, 67, 0.12);
+    --border-strong: rgba(60, 60, 67, 0.18);
+    --fg: #1D1D1F;
+    --fg-muted: #6E6E73;
+    --primary: #007AFF;
+    --primary-soft: rgba(0, 122, 255, 0.10);
+    --primary-fg: #FFFFFF;
+    --success: #248A3D;
+    --success-fill: #34C759;
+    --success-soft: rgba(52, 199, 89, 0.14);
+    --warning: #B25000;
+    --warning-fill: #FF9500;
+    --warning-soft: rgba(255, 149, 0, 0.14);
+    --danger: #D70015;
+    --danger-fill: #FF3B30;
+    --danger-soft: rgba(255, 59, 48, 0.12);
+    --info: #0071E3;
+    --info-soft: rgba(0, 113, 227, 0.10);
+    --purple: #8944AB;
+    --log-bg: #F5F5F7;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.035);
+    --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.09), 0 1px 2px rgba(0, 0, 0, 0.04);
+    --glass: rgba(255, 255, 255, 0.78);
+    --radius: 16px;
+    --radius-sm: 12px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #000000;
+    --card: #1C1C1E;
+    --secondary: #242426;
+    --muted: #2C2C2E;
+    --seg-bg: rgba(118, 118, 128, 0.24);
+    --seg-active: #3A3A3C;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --fg: #F5F5F7;
+    --fg-muted: #98989D;
+    --primary: #0A84FF;
+    --primary-soft: rgba(10, 132, 255, 0.18);
+    --primary-fg: #FFFFFF;
+    --success: #30D158;
+    --success-fill: #30D158;
+    --success-soft: rgba(48, 209, 88, 0.16);
+    --warning: #FF9F0A;
+    --warning-fill: #FF9F0A;
+    --warning-soft: rgba(255, 159, 10, 0.16);
+    --danger: #FF453A;
+    --danger-fill: #FF453A;
+    --danger-soft: rgba(255, 69, 58, 0.16);
+    --info: #64D2FF;
+    --info-soft: rgba(100, 210, 255, 0.14);
+    --purple: #BF5AF2;
+    --log-bg: #121214;
+    --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.35);
+    --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.45);
+    --glass: rgba(28, 28, 30, 0.78);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    padding: max(18px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom)) 16px;
+    overflow-x: hidden;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .shell { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; width: 100%; }
+
+  /* Apple Navigation Header */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--glass);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 12px 16px;
+    box-shadow: var(--shadow-card);
+  }
+  .brand { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
+  .brand-title-wrap { display: flex; align-items: center; gap: 9px; }
+  .app-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: linear-gradient(145deg, #007AFF 0%, #5856D6 100%);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    font-weight: 700;
+    box-shadow: 0 3px 10px rgba(0, 122, 255, 0.28);
+    flex-shrink: 0;
+  }
+  .brand h1 { font-size: 17px; font-weight: 700; letter-spacing: -0.025em; white-space: nowrap; }
+
+  /* iOS Segmented Control */
+  .tabs {
+    display: inline-flex;
+    background: var(--seg-bg);
+    border-radius: 11px;
+    padding: 3px;
+    gap: 2px;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 8.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .tab-btn:hover { color: var(--fg); }
+  .tab-btn.active {
+    background: var(--seg-active);
+    color: var(--fg);
+    font-weight: 600;
+    box-shadow: var(--shadow-pill);
+  }
+  .tab-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    color: var(--fg-muted);
+  }
+  .tab-btn.active .tab-count { background: var(--primary-soft); color: var(--primary); }
+
+  .top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 6px 12px;
+    max-width: 100%;
+  }
+  .dot-live { width: 7px; height: 7px; border-radius: 50%; background: var(--success-fill); box-shadow: 0 0 0 3px var(--success-soft); flex-shrink: 0; }
+  .dot-live.busy { background: var(--warning-fill); box-shadow: 0 0 0 3px var(--warning-soft); animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+  /* Apple Buttons */
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 7px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .btn:hover { background: var(--secondary); border-color: var(--border-strong); color: var(--primary); }
+  .btn:active { transform: scale(0.97); }
+  .btn.primary {
+    background: var(--primary);
+    border-color: transparent;
+    color: var(--primary-fg);
+    font-weight: 600;
+    box-shadow: 0 2px 8px rgba(0, 122, 255, 0.24);
+  }
+  .btn.primary:hover { filter: brightness(1.06); color: #fff; background: var(--primary); }
+  .btn.sm { font-size: 11.5px; padding: 5px 11px; }
+  .btn.icon-btn { width: 32px; height: 32px; padding: 0; font-size: 14px; }
+  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+
+  /* Spotlight-style CA Check Bar */
+  .check-bar {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .check-input-wrap {
+    flex: 1 1 260px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 0 12px;
+    transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+  }
+  .check-input-wrap:focus-within {
+    background: var(--card);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-soft);
+  }
+  .check-icon { color: var(--fg-muted); font-size: 14px; flex-shrink: 0; }
+  .check-input {
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    padding: 10px 0;
+    width: 100%;
+    outline: none;
+  }
+  .check-input::placeholder { font-family: var(--font-sans); color: var(--fg-muted); }
+
+  /* KPI Grid */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .kpi-box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .kpi-label { font-size: 11.5px; font-weight: 500; color: var(--fg-muted); }
+  .kpi-val { font-size: 24px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
+  .kpi-sub { font-size: 11px; color: var(--fg-muted); }
+
+  /* Panels */
+  .main-split { display: grid; grid-template-columns: 1.15fr 1fr; gap: 14px; align-items: start; }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+  .panel-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .panel-title { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: var(--seg-bg);
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    transition: background 0.15s, color 0.15s;
+  }
+  .pill-btn:hover { color: var(--fg); }
+  .pill-btn.active { background: var(--primary); color: #FFFFFF; font-weight: 600; }
+
+  /* Badges & Semantic Colors */
+  .text-success { color: var(--success); }
+  .text-warning { color: var(--warning); }
+  .text-danger { color: var(--danger); }
+  .text-info { color: var(--info); }
+  .text-muted { color: var(--fg-muted); }
+  .badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .b-wallet { background: var(--success-soft); color: var(--success); }
+  .b-rev { background: var(--info-soft); color: var(--info); }
+  .b-stair { background: var(--warning-soft); color: var(--warning); }
+  .b-danger { background: var(--danger-soft); color: var(--danger); }
+  .b-neutral { background: var(--seg-bg); color: var(--fg-muted); }
+
+  /* Signal Cards */
+  .signal-list { display: flex; flex-direction: column; gap: 10px; }
+  .signal-row {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--secondary);
+    padding: 13px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+  }
+  .signal-row:hover { border-color: rgba(0, 122, 255, 0.38); background: var(--card); }
+  .signal-row.selected {
+    border-color: var(--primary);
+    background: var(--card);
+    box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow-card);
+  }
+  .signal-row.rejected { opacity: 0.72; border-style: dashed; }
+
+  .sig-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sig-id { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .ticker { font-weight: 700; font-size: 15px; letter-spacing: -0.02em; }
+  .score-pill {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+  .score-high { background: var(--success-soft); color: var(--success); }
+  .score-mid { background: var(--warning-soft); color: var(--warning); }
+  .score-low { background: var(--danger-soft); color: var(--danger); }
+
+  .sig-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  .m-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .m-lbl { font-size: 10.5px; color: var(--fg-muted); }
+  .m-val { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+
+  .sig-tags {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+  }
+  .checks { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chk {
+    padding: 2.5px 8px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+  .chk strong { color: var(--fg); font-weight: 600; }
+  .chk strong.text-warning { color: var(--warning); }
+  .chk strong.text-danger { color: var(--danger); }
+
+  /* Sub-boxes inside inspector */
+  .sub-box {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .sub-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .bars { display: flex; flex-direction: column; gap: 9px; }
+  .bar-item { display: flex; flex-direction: column; gap: 4px; }
+  .bar-head { display: flex; justify-content: space-between; font-size: 12px; }
+  .bar-track { height: 7px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+
+  /* Tables */
+  .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th {
+    text-align: left;
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.035em;
+    color: var(--fg-muted);
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  td {
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  /* Funnel & Forms */
+  .funnel { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .f-step {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .f-num { font-size: 10.5px; font-weight: 600; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .f-val { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .f-desc { font-size: 11px; color: var(--fg-muted); }
+
+  .wallet-form { display: grid; grid-template-columns: 2fr 1.2fr 0.8fr auto; gap: 10px; align-items: end; }
+  .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .field label { font-size: 11.5px; font-weight: 500; color: var(--fg-muted); }
+  .field input, .field select {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    border-radius: 10px;
+    padding: 8px 11px;
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    width: 100%;
+    transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+  }
+  .field input:focus, .field select:focus {
+    outline: none;
+    background: var(--card);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--primary-soft);
+  }
+
+  .banner {
+    background: var(--info-soft);
+    border: 1px solid rgba(0, 113, 227, 0.22);
+    border-radius: 14px;
+    padding: 11px 14px;
+    font-size: 12px;
+    color: var(--fg);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .log-box {
+    background: var(--log-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 13px;
+    max-height: 260px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .empty {
+    padding: 26px 16px;
+    text-align: center;
+    color: var(--fg-muted);
+    background: var(--secondary);
+    border: 1px dashed var(--border-strong);
+    border-radius: 14px;
+    font-size: 12.5px;
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%) translateY(8px);
+    bottom: max(18px, env(safe-area-inset-bottom));
+    background: rgba(29, 29, 31, 0.92);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: #FFFFFF;
+    border-radius: 999px;
+    padding: 10px 18px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    z-index: 99;
+    max-width: 90vw;
+    text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .hidden { display: none !important; }
+
+  @media (max-width: 920px) {
+    .main-split { grid-template-columns: 1fr; }
+    .kpi-grid, .funnel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .form-grid, .wallet-form { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    body {
+      padding: max(48px, calc(env(safe-area-inset-top) + 12px)) 12px max(78px, calc(env(safe-area-inset-bottom) + 16px)) 12px;
+    }
+    .topbar { flex-direction: column; align-items: stretch; padding: 12px; border-radius: 18px; }
+    .brand { flex-direction: column; align-items: stretch; gap: 10px; }
+    .tabs { width: 100%; justify-content: space-between; }
+    .tab-btn { flex: 1; justify-content: center; padding: 6px 8px; font-size: 12px; }
+    .top-right { justify-content: space-between; }
+    .sig-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .check-bar { padding: 9px; }
+    .check-bar .btn { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Top Bar -->
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-title-wrap">
+        <span class="app-icon">◎</span>
+        <h1>Solana Radar</h1>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="radar">Радар <span class="tab-count" id="cnt-radar">0</span></button>
+        <button class="tab-btn" data-tab="wallets">Кошельки <span class="tab-count" id="cnt-wallets">0</span></button>
+        <button class="tab-btn" data-tab="journal">Журнал <span class="tab-count" id="cnt-journal">0</span></button>
+        <button class="tab-btn" data-tab="settings">Настройки</button>
+      </div>
+    </div>
+
+    <div class="top-right">
+      <div class="status-pill">
+        <span class="dot-live" id="live-dot"></span>
+        <span class="mono" id="live-status">Подключение...</span>
+      </div>
+      <button class="btn icon-btn" id="btn-theme-toggle" type="button" title="Сменить тему">🌙</button>
+      <button class="btn primary sm" id="btn-scan-now" type="button">Сканировать</button>
+    </div>
+  </div>
+
+  <!-- TAB 1: RADAR -->
+  <div id="tab-radar" class="shell" style="margin:0;max-width:none;">
+    <!-- Spotlight CA Check Bar -->
+    <form class="check-bar" id="check-ca-form">
+      <div class="check-input-wrap">
+        <span class="check-icon">⌕</span>
+        <input
+          type="text"
+          class="check-input"
+          id="in-check-ca"
+          placeholder="Вставь CA мема или ссылку DexScreener / GMGN для проверки..."
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+      </div>
+      <button type="submit" class="btn primary" id="btn-check-ca">Проверить мем</button>
+    </form>
+
+    <div class="kpi-grid">
+      <div class="kpi-box">
+        <span class="kpi-label">Живых сигналов</span>
+        <span class="kpi-val mono" id="kpi-active">0</span>
+        <span class="kpi-sub" id="kpi-rejected">отсеяно 0 «трупов»</span>
+      </div>
+      <div class="kpi-box">
+        <span class="kpi-label">Смарт-кошельков</span>
+        <span class="kpi-val mono text-success" id="kpi-wallets">0</span>
+        <span class="kpi-sub" id="kpi-wallet-mode">Keyless Gecko-майнинг</span>
+      </div>
+      <div class="kpi-box">
+        <span class="kpi-label">Средний Score</span>
+        <span class="kpi-val mono" id="kpi-score">—</span>
+        <span class="kpi-sub" id="kpi-thresh">авто-запись в историю</span>
+      </div>
+      <div class="kpi-box">
+        <span class="kpi-label">Журнал: 2x+ / 3x+</span>
+        <span class="kpi-val mono text-info" id="kpi-hitrate">—</span>
+        <span class="kpi-sub" id="kpi-jcount">0 в истории</span>
+      </div>
+    </div>
+
+    <div class="main-split">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Живые сигналы (клик для разбора)</div>
+          <div class="filters" id="radar-filters">
+            <button class="pill-btn active" data-filter="all">Все</button>
+            <button class="pill-btn" data-filter="fav">★ Избранное</button>
+            <button class="pill-btn" data-filter="wallet">Wallet-First</button>
+            <button class="pill-btn" data-filter="reversal">Reversal</button>
+            <button class="pill-btn" data-filter="staircase">Staircase</button>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--fg-muted);cursor:pointer;margin-left:4px;">
+              <input type="checkbox" id="chk-show-rejected" /> +отсеянные
+            </label>
+          </div>
+        </div>
+        <div class="signal-list" id="signal-list">
+          <div class="empty">Подключение к живым пулам Solana (DexScreener + GeckoTerminal + RugCheck)...</div>
+        </div>
+      </div>
+
+      <div class="panel" id="inspector-panel">
+        <div class="empty">Выбери токен из списка для подробного разбора: OHLCV база, 4-факторный Score, RugCheck и живые кошельки.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: WALLETS -->
+  <div id="tab-wallets" class="shell hidden" style="margin:0;max-width:none;">
+    <div class="banner" id="helius-banner">
+      <span>Режим без ключа: кошельки автоматически собираются из живых свопов GeckoTerminal (с анти-MEV фильтром). При запуске на ПК с бесплатным <strong>Helius API Key</strong> включается 14-дневный аудит Winrate, Hold Time, PnL и Fresh CEX.</span>
+      <button class="btn sm" onclick="switchTab('settings')">Настройки →</button>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Воронка автопоиска смарт-кошельков</div>
+        <button class="btn primary sm" id="btn-discover-wallets">Поиск кошельков</button>
+      </div>
+      <div class="funnel">
+        <div class="f-step">
+          <span class="f-num">Шаг 1 • Пулы</span>
+          <span class="f-val mono" id="wf-tokens">0</span>
+          <span class="f-desc">проанализировано mid-cap токенов</span>
+        </div>
+        <div class="f-step">
+          <span class="f-num">Шаг 2 • Трейдеры</span>
+          <span class="f-val mono" id="wf-raw">0</span>
+          <span class="f-desc">уникальных кошельков в свопах</span>
+        </div>
+        <div class="f-step">
+          <span class="f-num">Шаг 3 • Анти-бот</span>
+          <span class="f-val mono text-danger" id="wf-banned">0</span>
+          <span class="f-desc">забанено HFT/MEV/спам-ботов</span>
+        </div>
+        <div class="f-step">
+          <span class="f-num">Шаг 4 • Активная база</span>
+          <span class="f-val mono text-success" id="wf-active">0</span>
+          <span class="f-desc" id="wf-breakdown">Tier S / A / Fresh CEX</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Добавить кошелек вручную</div>
+      </div>
+      <form id="add-wallet-form" class="wallet-form">
+        <div class="field">
+          <label>Solana адрес кошелька</label>
+          <input type="text" id="in-w-addr" placeholder="Например: 8xQm..." required />
+        </div>
+        <div class="field">
+          <label>Метка / имя</label>
+          <input type="text" id="in-w-label" placeholder="DipKing #1" />
+        </div>
+        <div class="field">
+          <label>Тир</label>
+          <select id="in-w-tier">
+            <option value="S">Tier S</option>
+            <option value="A">Tier A</option>
+            <option value="CEX">Fresh CEX</option>
+          </select>
+        </div>
+        <button type="submit" class="btn primary">Добавить</button>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">База отслеживаемых кошельков</div>
+        <div class="filters" id="wallet-filters">
+          <button class="pill-btn active" data-wfilter="all">Все</button>
+          <button class="pill-btn" data-wfilter="S">Tier S</button>
+          <button class="pill-btn" data-wfilter="A">Tier A</button>
+          <button class="pill-btn" data-wfilter="CEX">Fresh CEX</button>
+          <button class="pill-btn" data-wfilter="WATCH">Watch</button>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Кошелек / Роль</th>
+              <th>Тир</th>
+              <th>Токенов</th>
+              <th>Winrate</th>
+              <th>Мед. X</th>
+              <th>Ср. чек</th>
+              <th>Куплено ($)</th>
+              <th>Последний токен</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="wallet-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: JOURNAL -->
+  <div id="tab-journal" class="shell hidden" style="margin:0;max-width:none;">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Какие факторы реально отработали (авто-история)</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm primary" id="btn-refresh-journal">Обновить цены</button>
+          <button class="btn sm" id="btn-export-journal">Экспорт JSON</button>
+        </div>
+      </div>
+      <div id="factor-bars"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">По потокам (Entry → Peak → Max X)</div>
+      </div>
+      <div id="journal-bars"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">История всех найденных токенов и избранного</div>
+        <div class="filters" id="journal-filters">
+          <button class="pill-btn active" data-jfilter="all">Все</button>
+          <button class="pill-btn" data-jfilter="fav">★ Избранное</button>
+          <button class="pill-btn" data-jfilter="2x">2x+ Хиты</button>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>★</th>
+              <th>Токен</th>
+              <th>Score</th>
+              <th>Вход → Пик</th>
+              <th>Макс. X</th>
+              <th>Макс. DD</th>
+              <th>Факторы на входе</th>
+              <th>Вердикт</th>
+            </tr>
+          </thead>
+          <tbody id="journal-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 4: SETTINGS & LOGS -->
+  <div id="tab-settings" class="shell hidden" style="margin:0;max-width:none;">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Параметры фильтрации и API-ключи</div>
+      </div>
+      <form id="settings-form" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="form-grid">
+          <div class="field"><label>Min MCap ($)</label><input type="number" id="s-minMcap" /></div>
+          <div class="field"><label>Max MCap ($)</label><input type="number" id="s-maxMcap" /></div>
+          <div class="field"><label>Min Ликвидность ($)</label><input type="number" id="s-minLiquidity" /></div>
+          <div class="field"><label>Min Возраст пула (мин)</label><input type="number" id="s-minAgeMinutes" /></div>
+          <div class="field"><label>Min Объем 1ч ($)</label><input type="number" id="s-minVolume1h" /></div>
+          <div class="field"><label>Max Top-10 non-LP (%)</label><input type="number" id="s-maxTop10Pct" /></div>
+          <div class="field"><label>Reversal Min Peak MCap ($)</label><input type="number" id="s-reversalMinPeakMcap" /></div>
+          <div class="field"><label>Reversal Drawdown Min (%)</label><input type="number" id="s-reversalMinDrawdown" /></div>
+          <div class="field"><label>Порог записи в журнал (Score)</label><input type="number" id="s-alertScoreThreshold" /></div>
+        </div>
+        <div class="field">
+          <label>Helius API Key (опционально, бесплатный план на helius.dev)</label>
+          <input type="text" id="s-heliusApiKey" placeholder="Вставь ключ Helius и нажми Сохранить" />
+        </div>
+        <div>
+          <button type="submit" class="btn primary">Сохранить настройки</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Живой лог движка</div>
+      </div>
+      <div class="log-box" id="log-box"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!--SNAP_START--><script>window.__EMBEDDED_SNAPSHOT__ = {"radar":{"signals":[{"mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","pool_address":"GjEKrkpqLEyWAH8spViksbdXsQBJA3tBsihwih4MEbNn","symbol":"BITCOINER","name":"Bitcoiner","dex_id":"pumpswap","stream":"wallet","stream_label":"Wallet-First + Reversal","score":84,"mcap":251164,"ath_mcap":601089,"drawdown_pct":58.2,"liquidity":46088.36,"volume_5m":1596.13,"volume_1h":29189.72,"volume_24h":3299917.34,"price_usd":0.0002515,"price_change_1h":8.23,"price_change_6h":-37.21,"age_hours":7.2,"cvd_pct":50.1,"unique_buyers":111,"unique_sellers":99,"avg_buy_usd":91.5,"wash_filtered":27,"top10_pct":16.15,"total_holders":9685,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":27,"rug_score":1,"base_status":"База после -58%","smart_wallets_count":7,"smart_summary":"7 смарт(ов) • 3/7 держат","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630798142,"updated_at":1796631494330,"pillars":[{"name":"Smart Money Flow (35%)","val":95,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":67,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":91,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":77,"color":"var(--warning)"}],"sparkline":[0.00044651854336391237,0.0004825938122099143,0.0005077605883634618,0.00040123342744456593,0.0003838113672068829,0.000392636680040389,0.00038119609191604616,0.0004161792684275749,0.000528247856450804,0.00048747910577468385,0.0004576255296879685,0.0004578084396332869,0.0002768297977058175,0.0002899756563641314,0.00022256126487811266,0.0002508296948880068,0.00023342498084200913,0.0002278833702876129,0.00019702308651134515,0.0001854262508514529,0.00021119541530019732,0.00021179402410316593,0.00020452038167438445,0.00021677177047400037,0.00023783768554854756,0.00022508300854347474,0.00020906379561242214,0.00023549065900064592,0.00024049286901370719,0.00024957764447632925],"volWakeupRatio":0.6,"walletsInside":[{"address":"MriyaNN8TMp6qRWjfr723PK7xgQK7yCt7Kg2v2PQu7X","name":"Trader Mriy..Qu7X","tier":"Tier A","role":"Accumulator","buyUsd":293,"sol":"1.63 SOL","conviction":"1.5× avg","convictionNum":1.5,"status":"TP 71%","ok":false},{"address":"F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe","name":"Trader F7p3..gmNe","tier":"Tier A","role":"Accumulator","buyUsd":289,"sol":"1.61 SOL","conviction":"1.6× avg","convictionNum":1.6,"status":"HOLDING","ok":true},{"address":"kEFiAX3jo5NmemysQov342TZ9mGh6yp92GDRjhA8XDf","name":"Trader kEFi..8XDf","tier":"Tier S","role":"Dip Buyer","buyUsd":224,"sol":"1.25 SOL","conviction":"1.0× avg","convictionNum":0.9,"status":"EXITED","ok":false},{"address":"7iVCXQn4u6tiTEfNVqbWSEsRdEi69E9oYsSMiepuECwi","name":"Trader 7iVC..ECwi","tier":"Tier A","role":"Accumulator","buyUsd":178,"sol":"0.99 SOL","conviction":"1.0× avg","convictionNum":1.1,"status":"TP 28%","ok":false},{"address":"HiMomvku1FajUW4mc33wudNg6vjaSVEwZhcv7DXGJmjH","name":"Trader HiMo..JmjH","tier":"Tier A","role":"Accumulator","buyUsd":134,"sol":"0.75 SOL","conviction":"1.0× avg","convictionNum":0.7,"status":"TP 32%","ok":false},{"address":"7Y4kqjubUdbV94ziqR1jh1sv5ewGUoAGoGh2je4Q4oaa","name":"Trader 7Y4k..4oaa","tier":"Tier A","role":"Accumulator","buyUsd":112,"sol":"0.62 SOL","conviction":"1.0× avg","convictionNum":0.6,"status":"HOLDING","ok":true},{"address":"Em8J3gBWapfVBGVhVipwQnLrqCvnWBnLajw6XFsFECPF","name":"Trader Em8J..ECPF","tier":"Tier A","role":"Accumulator","buyUsd":112,"sol":"0.62 SOL","conviction":"1.0× avg","convictionNum":0.7,"status":"HOLDING","ok":true}],"risks":[],"dexUrl":"https://dexscreener.com/solana/gjekrkpqleywah8spviksbdxsqbja3tbsihwih4mebnn","socials":[{"url":"https://x.com/axtrades32/status/2129743185341825252?a=Um_S6eZRBa4y8qV6pRE&s=46","type":"twitter"}]},{"mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","pool_address":"2SsqUyn6b56CVFYPuntD7Yjz9XMZVVjEq6CFySjof46c","symbol":"Blip","name":"Blip","dex_id":"pumpswap","stream":"wallet","stream_label":"Wallet-First + Reversal","score":81,"mcap":332924,"ath_mcap":792661,"drawdown_pct":58,"liquidity":53638.45,"volume_5m":777.01,"volume_1h":27793.58,"volume_24h":2920996.53,"price_usd":0.0003407,"price_change_1h":-5.6,"price_change_6h":8.04,"age_hours":19.8,"cvd_pct":44.8,"unique_buyers":99,"unique_sellers":102,"avg_buy_usd":100.9,"wash_filtered":0,"top10_pct":12.92,"total_holders":11163,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":37,"rug_score":1,"base_status":"База после -58%","smart_wallets_count":9,"smart_summary":"9 смарт(ов) • 5/9 держат","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630680691,"updated_at":1796631398833,"pillars":[{"name":"Smart Money Flow (35%)","val":95,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":60,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":86,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":73,"color":"var(--warning)"}],"sparkline":[0.000060017077797929006,0.0001809926333871504,0.00016176790343725838,0.00011229696521264467,0.0002748111582966137,0.0006331984831297621,0.0006038642828100759,0.0005156907335772629,0.00041149398571198184,0.0005615927078202374,0.0005656036945185181,0.00044267492931349383,0.000441338035730866,0.0004883160115454904,0.0004215137264546575,0.00047975008384105235,0.0004734352168179683,0.0003896256091347232,0.00030213788717816314,0.0002871813892907488,0.0002946643364756686,0.00022851328162296056,0.00025480337727915963,0.0002670680550300038,0.0003312824023992929,0.0003703357837470054,0.00036337959146991964,0.00033459923103848363],"volWakeupRatio":0.26,"walletsInside":[{"address":"Fb6gYTiiFzSwmo1psQ9JQffNf25J1wa3BdMQvUBArSqs","name":"Trader Fb6g..rSqs","tier":"Tier A","role":"Whale Buyer","buyUsd":2111,"sol":"11.73 SOL","conviction":"1.0× avg","convictionNum":1,"status":"HOLDING","ok":true},{"address":"7JCe3GHwkEr3feHgtLXnmuJ1yB3A7coSeyynxTBgdG8k","name":"Trader 7JCe..dG8k","tier":"Tier S","role":"Dip Buyer","buyUsd":1938,"sol":"10.76 SOL","conviction":"4.2× avg","convictionNum":4.2,"status":"HOLDING","ok":true},{"address":"MriyaNN8TMp6qRWjfr723PK7xgQK7yCt7Kg2v2PQu7X","name":"Trader Mriy..Qu7X","tier":"Tier A","role":"Accumulator","buyUsd":607,"sol":"3.37 SOL","conviction":"3.1× avg","convictionNum":3.1,"status":"EXITED","ok":false},{"address":"kEFiAX3jo5NmemysQov342TZ9mGh6yp92GDRjhA8XDf","name":"Trader kEFi..8XDf","tier":"Tier S","role":"Dip Buyer","buyUsd":551,"sol":"3.06 SOL","conviction":"2.1× avg","convictionNum":2.1,"status":"TP 49%","ok":false},{"address":"GSM6H8P5CdbArAjjoRfKodTcNy8fd9zZQ2Fw7vyV4NRq","name":"Trader GSM6..4NRq","tier":"Tier A","role":"Accumulator","buyUsd":429,"sol":"2.38 SOL","conviction":"1.0× avg","convictionNum":0.9,"status":"HOLDING","ok":true},{"address":"HiMomvku1FajUW4mc33wudNg6vjaSVEwZhcv7DXGJmjH","name":"Trader HiMo..JmjH","tier":"Tier A","role":"Accumulator","buyUsd":373,"sol":"2.07 SOL","conviction":"1.8× avg","convictionNum":1.8,"status":"HOLDING","ok":true},{"address":"DXmLE1zLQEBT3AfbUPWKiMkhXuwrWE6qpve5asieQEXX","name":"Trader DXmL..QEXX","tier":"Tier A","role":"Accumulator","buyUsd":201,"sol":"1.12 SOL","conviction":"1.0× avg","convictionNum":0.6,"status":"EXITED","ok":false},{"address":"5gP6o9Pi7i8jUMdqLqKGoX1gL8KEQtbXLiHL2zHt1Ki2","name":"Trader 5gP6..1Ki2","tier":"Tier A","role":"Accumulator","buyUsd":200,"sol":"1.11 SOL","conviction":"1.2× avg","convictionNum":1.2,"status":"EXITED","ok":false}],"risks":[],"dexUrl":"https://dexscreener.com/solana/2ssquyn6b56cvfypuntd7yjz9xmzvvjeq6cfysjof46c","socials":[{"url":"https://x.com/Blip_Cards","type":"twitter"}]},{"mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","pool_address":"jHANpdyXRVPzZ8VX7PYWJk2ACNBhYerPhSv2SuqWfe2","symbol":"MEME","name":"A Meme Coin","dex_id":"pumpswap","stream":"staircase","stream_label":"Mid-Cap Pulse","score":64,"mcap":772640,"ath_mcap":1372618,"drawdown_pct":43.7,"liquidity":61260.34,"volume_5m":2198.43,"volume_1h":44824.01,"volume_24h":1307591.06,"price_usd":0.0007726,"price_change_1h":21.88,"price_change_6h":1000,"age_hours":5,"cvd_pct":50.7,"unique_buyers":95,"unique_sellers":101,"avg_buy_usd":260.3,"wash_filtered":0,"top10_pct":19.92,"total_holders":6396,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":0,"rug_score":1,"base_status":"Консолидация","smart_wallets_count":0,"smart_summary":"Смарт-входов пока нет","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630665063,"updated_at":1796635744927,"pillars":[{"name":"Smart Money Flow (35%)","val":30,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":76,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":99,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":66,"color":"var(--warning)"}],"sparkline":[0.00017901906336151405,0.00019074919712223036,0.00022464610078400246,0.0003421698965102205,0.0006199396867400595,0.0008855009760164471,0.0007047816980050463,0.0006822826039574929,0.0006292075348742652,0.0006599299284638313,0.0005202679656376095,0.0004908377486603159,0.0004680293902932089,0.0005445677469133561,0.0005369655355963182,0.0006300782596464242,0.0005799174322628013,0.0009112448311039327,0.0008634215385772989,0.0007528947991480103],"volWakeupRatio":0.53,"walletsInside":[],"risks":[],"dexUrl":"https://dexscreener.com/solana/jhanpdyxrvpzz8vx7pywjk2acnbhyerphsv2suqwfe2","socials":[{"url":"https://x.com/AMemeCoin_SOL","type":"twitter"}]},{"mint":"3VkxfUKb2nRuTfKxHxg76Cp5LxK2auQJax5pRyvPpump","pool_address":"AWJegG1YP3doSymDNsTWfXj8pRwWCuzU2eFTobzzWHsz","symbol":"TERELAC","name":"TERELAC","dex_id":"pumpswap","stream":"staircase","stream_label":"Mid-Cap Pulse","score":62,"mcap":140018,"ath_mcap":318646,"drawdown_pct":56,"liquidity":25270.48,"volume_5m":19305.11,"volume_1h":198110.36,"volume_24h":679301.34,"price_usd":0.00014,"price_change_1h":-1.44,"price_change_6h":446,"age_hours":4.5,"cvd_pct":75,"unique_buyers":2478,"unique_sellers":826,"avg_buy_usd":60,"wash_filtered":0,"top10_pct":15.48,"total_holders":2810,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":0,"rug_score":1,"base_status":"Волатильно","smart_wallets_count":0,"smart_summary":"Смарт-входов пока нет","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630643411,"updated_at":1796630748310,"pillars":[{"name":"Smart Money Flow (35%)","val":30,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":75,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":100,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":50,"color":"var(--warning)"}],"sparkline":[0.000033653917497087905,0.00002752914026613295,0.000039206918761558895,0.0000257187782162231,0.00005501374903202944,0.000048656987751733965,0.000045615827560880584,0.000029643329082722045,0.00006143745346616342,0.00008453970648173897,0.00019258017569350657,0.0001658886775333816,0.00015248601937446562,0.0001761307949420251,0.00013385597638139736,0.00027209281444919893,0.00018487410862311717,0.00015708007030888646,0.00014166054300109138],"volWakeupRatio":0.64,"walletsInside":[],"risks":[],"dexUrl":"https://dexscreener.com/solana/awjegg1yp3dosymdnstwfxj8prwwcuzu2eftobzzwhsz","socials":[{"url":"https://x.com/terelac_play","type":"twitter"}]},{"mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","pool_address":"EqPDoXhYAgtupSPYUXnGxWyiGNKH1ZiFCVqCDJvQjH9k","symbol":"SATINU","name":"Satoshi Inu","dex_id":"pumpswap","stream":"reversal","stream_label":"Reversal -60..80%","score":61,"mcap":412674,"ath_mcap":1574793,"drawdown_pct":73.8,"liquidity":43819.34,"volume_5m":3885.42,"volume_1h":108442.2,"volume_24h":1248174.39,"price_usd":0.0004127,"price_change_1h":-13.41,"price_change_6h":346,"age_hours":3.5,"cvd_pct":57.8,"unique_buyers":9986,"unique_sellers":7278,"avg_buy_usd":6.3,"wash_filtered":0,"top10_pct":15.63,"total_holders":5159,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":0,"rug_score":29,"base_status":"База после -74%","smart_wallets_count":0,"smart_summary":"Смарт-входов пока нет","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630654674,"updated_at":1796631468112,"pillars":[{"name":"Smart Money Flow (35%)","val":30,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":58,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":100,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":76,"color":"var(--warning)"}],"sparkline":[0.0008136267205490788,0.0008350399877922745,0.00041970180460300865,0.0004761444524784878,0.0005172829930671372,0.0004564407354087599,0.000493457790084389,0.000528771214720186,0.0005895834954336532,0.0004546656267802566,0.0005761354310414298,0.0005660069252483603,0.0005085142442947167,0.0003986482714550041,0.0004182375591036788],"volWakeupRatio":0.47,"walletsInside":[],"risks":[{"name":"High holder correlation","level":"warn","value":"(11)"}],"dexUrl":"https://dexscreener.com/solana/eqpdoxhyagtupspyuxngxwyignkh1zifcvqcdjvqjh9k","socials":[{"url":"https://x.com/satinuz","type":"twitter"}]},{"mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","pool_address":"6QBZTrQjWFe5o57yVivdHbjizXoWRV4pw5nZ9iCSgBby","symbol":"Jesus","name":"So Did Jesus","dex_id":"pumpswap","stream":"reversal","stream_label":"Reversal -60..80%","score":61,"mcap":101939,"ath_mcap":310688,"drawdown_pct":67.2,"liquidity":26457.98,"volume_5m":2644.76,"volume_1h":16086.02,"volume_24h":329758.51,"price_usd":0.000102,"price_change_1h":-21.11,"price_change_6h":-13.4,"age_hours":74.6,"cvd_pct":60.3,"unique_buyers":170,"unique_sellers":112,"avg_buy_usd":57,"wash_filtered":0,"top10_pct":18.74,"total_holders":15648,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":839,"rug_score":1,"base_status":"База после -67%","smart_wallets_count":0,"smart_summary":"Смарт-входов пока нет","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630846566,"updated_at":1796631059384,"pillars":[{"name":"Smart Money Flow (35%)","val":30,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":60,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":81,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":100,"color":"var(--warning)"}],"sparkline":[0.0002792234671996463,0.00025358250927859594,0.0002547879912727236,0.00023796118267817756,0.00021788442494882383,0.0002265639180125394,0.00019940715125996885,0.0001844165055883022,0.00019545139018479606,0.00021491142523985172,0.00017434311410497797,0.00018889822051747665,0.0002443127450726957,0.00020618684972005148,0.00019938851023034842,0.000175753555425852,0.00018287404462521674,0.0001310660899092713,0.00010603013364071339,0.0001291306679949968,0.00011049732307657291,0.00010965831737308658,0.00011787114001255697,0.0001254571107210625,0.00010169392038824617],"volWakeupRatio":2.66,"walletsInside":[],"risks":[],"dexUrl":"https://dexscreener.com/solana/6qbztrqjwfe5o57yvivdhbjizxowrv4pw5nz9icsgbby","socials":[{"url":"https://x.com/jesse_0466/status/2128648723119099935?a=eoY1w2Mzb8wvw1kEebo&s=20","type":"twitter"}]},{"mint":"467MibxQuzAGcHPCyCrisDMkgq457Do2fR42E12qpump","pool_address":"JCdUsEnmiR6EdBcoULLXqutLgSbfxS3cL7ptHZtE9UUf","symbol":"SCHROD","name":"Schrodinger","dex_id":"pumpswap","stream":"staircase","stream_label":"Mid-Cap Pulse","score":58,"mcap":361554,"ath_mcap":471779,"drawdown_pct":0,"liquidity":40613.86,"volume_5m":1570.99,"volume_1h":27467.86,"volume_24h":725819.58,"price_usd":0.0003616,"price_change_1h":3.66,"price_change_6h":61.29,"age_hours":8,"cvd_pct":47.8,"unique_buyers":142,"unique_sellers":111,"avg_buy_usd":75.4,"wash_filtered":0,"top10_pct":12.72,"total_holders":9252,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":0,"rug_score":1,"base_status":"Мало свечей","smart_wallets_count":0,"smart_summary":"Смарт-входов пока нет","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630814402,"updated_at":1796631415083,"pillars":[{"name":"Smart Money Flow (35%)","val":30,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":64,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":100,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":45,"color":"var(--warning)"}],"sparkline":[0.0003616],"volWakeupRatio":1,"walletsInside":[],"risks":[],"dexUrl":"https://dexscreener.com/solana/jcdusenmir6edbcoullxqutlgsbfxs3cl7pthzte9uuf","socials":[{"url":"https://x.com/SchrodQuantum","type":"twitter"}]},{"mint":"8TiMkgvsrat9tM2esko8zVTt99LZLpefUM4SnZaziXaQ","pool_address":"cb4GFRgEitfu5qtxfRMiqzsaVPwgbD3HEor4cs2jFpn","symbol":"QI","name":"Quantum Inu","dex_id":"pumpswap","stream":"staircase","stream_label":"Staircase","score":54,"mcap":824768,"ath_mcap":1138266,"drawdown_pct":27.5,"liquidity":103440.87,"volume_5m":462.85,"volume_1h":14298.18,"volume_24h":513984.01,"price_usd":0.0008657,"price_change_1h":-3.74,"price_change_6h":-12.73,"age_hours":1419.4,"cvd_pct":50,"unique_buyers":123,"unique_sellers":123,"avg_buy_usd":58.1,"wash_filtered":0,"top10_pct":20.16,"total_holders":38361,"holders_delta":null,"dev_status":"Sold (CTO)","insiders_count":1014,"rug_score":1,"base_status":"Ступеньки вверх","smart_wallets_count":0,"smart_summary":"Смарт-входов пока нет","status":"ACTIVE","reject_reason":null,"first_seen_at":1796630830100,"updated_at":1796631069742,"pillars":[{"name":"Smart Money Flow (35%)","val":30,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":50,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":81,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":72,"color":"var(--warning)"}],"sparkline":[0.0007463619593959823,0.000688897091674434,0.0006229230330813194,0.0007136046978703524,0.000875015920307865,0.0007803365294497359,0.0007317946307969497,0.0007764022819019979,0.0009171839437160544,0.0009133922470545323,0.0010763938240915055,0.0009740842533703959,0.0009719456030612078,0.0009159786471926437,0.0009157578044831081,0.0009020266975500547,0.0010702599876861712,0.0010039375542783265,0.0010116479784877638,0.0009466093697034374,0.0008466915978820263,0.0008054498060242313,0.0008055730330085235,0.0008350785897822614,0.000880102131505001],"volWakeupRatio":0.17,"walletsInside":[],"risks":[],"dexUrl":"https://dexscreener.com/solana/cb4gfrgeitfu5qtxfrmiqzsavpwgbd3heor4cs2jfpn","socials":[{"url":"https://x.com/qiparodycto?s=11","type":"twitter"},{"url":"https://t.me/QuantumInuOfficial","type":"telegram"},{"url":"https://discord.gg/4JegP895A","type":"discord"},{"url":"https://www.tiktok.com/@quantuminuofficial?_r=1&_t=ZP-9AgvNLich9L","type":"tiktok"}]},{"mint":"DYHe8XLXtdDoFHYp5zxjjqqthkN85esNettvdeSgKQhy","pool_address":"A3BXHzvtY6KguMWPDSAtSMckEietRnGPBGYKYdbqt98f","symbol":"MINT","name":"Mint Desk","dex_id":"raydium","stream":"staircase","stream_label":"Mid-Cap Pulse","score":54,"mcap":144298,"ath_mcap":223683,"drawdown_pct":35.5,"liquidity":25273,"volume_5m":2096.65,"volume_1h":16349.15,"volume_24h":612236.95,"price_usd":0.0001457,"price_change_1h":-0.88,"price_change_6h":19.84,"age_hours":21.2,"cvd_pct":58.1,"unique_buyers":144,"unique_sellers":104,"avg_buy_usd":65.9,"wash_filtered":0,"top10_pct":28.2,"total_holders":2103,"holders_delta":0,"dev_status":"Sold (CTO)","insiders_count":4,"rug_score":1,"base_status":"Консолидация","smart_wallets_count":0,"smart_summary":"Смарт-входов пока нет","status":"ACTIVE","reject_reason":null,"first_seen_at":1796631048992,"updated_at":1796631048992,"pillars":[{"name":"Smart Money Flow (35%)","val":30,"color":"var(--success)"},{"name":"Качество объема & CVD (25%)","val":58,"color":"var(--info)"},{"name":"Холдеры & Анти-бандл (25%)","val":76,"color":"var(--chart-3)"},{"name":"Структура базы / Тренд (15%)","val":66,"color":"var(--warning)"}],"sparkline":[0.00002442189396152761,0.000020623866425719506,0.0000490428618073897,0.000053509083278525046,0.00006387393803337187,0.00007612671724614469,0.00006325390752984733,0.00009396055922110673,0.00012314082841120768,0.00016920964016520776,0.0001476290548600179,0.00016795537647087996,0.00012467298832223925,0.00012440238305205082,0.00009227054139132364,0.00009116302529666417,0.00009182259632832108,0.00009160419789656595,0.00008947165165861665,0.00010321363801415193,0.00011116020464421501,0.00012755821995626086,0.00012420887130886515,0.00011256814361868189,0.00009377137171062667,0.00009129307084674341,0.0001051814741468616,0.00013254096432506013,0.00011566160226677966,0.00014343917881874782],"volWakeupRatio":1,"walletsInside":[],"risks":[],"dexUrl":"https://dexscreener.com/solana/a3bxhzvty6kgumwpdsatsmckeietrngpbgykydbqt98f","socials":[{"url":"https://x.com/mintdeskworld","type":"twitter"},{"url":"https://discord.com/invite/VEXJqYnGAw","type":"discord"}]}],"scanInProgress":false,"stats":{"lastRunAt":null,"scannedCandidates":0,"rejectedDead":0,"activeSignals":0,"rejected24h":0}},"wallets":{"stats":{"tokensMined":10,"rawWalletsSeen":1087,"botsBanned":3,"activeTracked":31,"tierS":3,"tierA":28,"freshCex":0},"list":[{"address":"G2nZaVMQmRQrRqq1Hpvdf45xUJDMgKejV47DBLmE7q4a","label":"Trader G2nZ..7q4a","role":"Dip Buyer","tier":"S","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.5,"trades_per_day":null,"pnl_sol":null,"tokens_hit":3,"total_buy_usd":1797.1,"total_sell_usd":1386.9,"score":92,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Jesus","last_token_mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","last_seen_at":1796630670000,"audited_at":null,"created_at":1796630846565},{"address":"kEFiAX3jo5NmemysQov342TZ9mGh6yp92GDRjhA8XDf","label":"Trader kEFi..8XDf","role":"Dip Buyer","tier":"S","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.47,"trades_per_day":null,"pnl_sol":null,"tokens_hit":3,"total_buy_usd":1857.9,"total_sell_usd":1653.7,"score":89,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796630695000,"audited_at":null,"created_at":1796630760209},{"address":"7JCe3GHwkEr3feHgtLXnmuJ1yB3A7coSeyynxTBgdG8k","label":"Trader 7JCe..dG8k","role":"Dip Buyer","tier":"S","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.59,"trades_per_day":null,"pnl_sol":null,"tokens_hit":3,"total_buy_usd":2794.6,"total_sell_usd":3613,"score":85,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630549000,"audited_at":null,"created_at":1796630760209},{"address":"7iVCXQn4u6tiTEfNVqbWSEsRdEi69E9oYsSMiepuECwi","label":"Trader 7iVC..ECwi","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":0.87,"trades_per_day":null,"pnl_sol":null,"tokens_hit":4,"total_buy_usd":942.8,"total_sell_usd":688.7,"score":87,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796627818000,"audited_at":null,"created_at":1796630798141},{"address":"Em8J3gBWapfVBGVhVipwQnLrqCvnWBnLajw6XFsFECPF","label":"Trader Em8J..ECPF","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":0.88,"trades_per_day":null,"pnl_sol":null,"tokens_hit":3,"total_buy_usd":791,"total_sell_usd":0,"score":87,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796631005000,"audited_at":null,"created_at":1796630798141},{"address":"MriyaNN8TMp6qRWjfr723PK7xgQK7yCt7Kg2v2PQu7X","label":"Trader Mriy..Qu7X","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.09,"trades_per_day":null,"pnl_sol":null,"tokens_hit":4,"total_buy_usd":1182.3,"total_sell_usd":6432.1,"score":81,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Jesus","last_token_mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","last_seen_at":1796630232000,"audited_at":null,"created_at":1796630760209},{"address":"3vKC1m1CgNL3AU27NTYZ93zfpPeFV9JSAV9k9oMuD4HW","label":"Trader 3vKC..D4HW","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":0.83,"trades_per_day":null,"pnl_sol":null,"tokens_hit":3,"total_buy_usd":600.5,"total_sell_usd":918.9,"score":80,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796629854000,"audited_at":null,"created_at":1796630760209},{"address":"5gP6o9Pi7i8jUMdqLqKGoX1gL8KEQtbXLiHL2zHt1Ki2","label":"Trader 5gP6..1Ki2","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":0.93,"trades_per_day":null,"pnl_sol":null,"tokens_hit":3,"total_buy_usd":336,"total_sell_usd":339.4,"score":80,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"TERELAC","last_token_mint":"3VkxfUKb2nRuTfKxHxg76Cp5LxK2auQJax5pRyvPpump","last_seen_at":1796630129000,"audited_at":null,"created_at":1796630760209},{"address":"GSM6H8P5CdbArAjjoRfKodTcNy8fd9zZQ2Fw7vyV4NRq","label":"Trader GSM6..4NRq","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.57,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":925,"total_sell_usd":433.3,"score":78,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796628929000,"audited_at":null,"created_at":1796630760209},{"address":"6fairjrxqFiqCXiP4vAR6n53tnvawKFtXxmHnUVhQXo1","label":"Trader 6fai..QXo1","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.45,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":440.3,"total_sell_usd":433.6,"score":77,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796627158000,"audited_at":null,"created_at":1796630895593},{"address":"DXmLE1zLQEBT3AfbUPWKiMkhXuwrWE6qpve5asieQEXX","label":"Trader DXmL..QEXX","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.78,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":1921,"total_sell_usd":1704.3,"score":76,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796630303000,"audited_at":null,"created_at":1796630760209},{"address":"iK7BmyUoFm2GDXfXSi61u94kJXSFyknFnGFQukbF2bb","label":"Trader iK7B..F2bb","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.62,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":584.9,"total_sell_usd":360.6,"score":76,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796626420000,"audited_at":null,"created_at":1796630760209},{"address":"4bMvt1kbybbUTZk4MjHNHPvRYBqtYnL9timFYVwhZ3Mm","label":"Trader 4bMv..Z3Mm","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.24,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":668.5,"total_sell_usd":480.9,"score":74,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796626500000,"audited_at":null,"created_at":1796630895593},{"address":"7Y4kqjubUdbV94ziqR1jh1sv5ewGUoAGoGh2je4Q4oaa","label":"Trader 7Y4k..4oaa","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.05,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":565.5,"total_sell_usd":243.2,"score":74,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796631267000,"audited_at":null,"created_at":1796630846565},{"address":"HiMomvku1FajUW4mc33wudNg6vjaSVEwZhcv7DXGJmjH","label":"Trader HiMo..JmjH","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.12,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":404.5,"total_sell_usd":215.2,"score":74,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796629179000,"audited_at":null,"created_at":1796630760209},{"address":"F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe","label":"Trader F7p3..gmNe","role":"Accumulator","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.03,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":371.7,"total_sell_usd":0,"score":74,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796627791000,"audited_at":null,"created_at":1796630798141},{"address":"GiMTLpDxhzAK2uCwfUyGKvbop1qSTgZEgAiRnnxohr41","label":"Trader GiMT..hr41","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":22.19,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":15976.8,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630520000,"audited_at":null,"created_at":1796630895593},{"address":"5km6yE3D4WRdyTPapTviUcwwY48NMnDdKuFFLoMUfaTk","label":"Trader 5km6..faTk","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":7.49,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":4045.6,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796626661000,"audited_at":null,"created_at":1796630760209},{"address":"EFtqWHaaedv6DwQf5cQyjfpXC5anVKb3YyhRBBYcMB5s","label":"Trader EFtq..MB5s","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":10.82,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":3895.4,"total_sell_usd":1155.3,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796633388000,"audited_at":null,"created_at":1796635744916},{"address":"BHGJRciEd51hJcmLs3tGeftSpz6i7oYfVH4pNGWx3aGc","label":"Trader BHGJ..3aGc","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":21.12,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":3802.4,"total_sell_usd":580.2,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796633181000,"audited_at":null,"created_at":1796635744916},{"address":"9gcAcCfazUPTYrSnZTwPLrnseARtvEPaNyixMRUaMYEB","label":"Trader 9gcA..MYEB","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":20.92,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":3765.9,"total_sell_usd":3728.9,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796631290000,"audited_at":null,"created_at":1796631366666},{"address":"5AFqpdvg1hBLGg4g4ZCoWKhcrqcdYwEuPMWfVLjDC5aK","label":"Trader 5AFq..C5aK","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":17.14,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":3084.6,"total_sell_usd":2295.7,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796632829000,"audited_at":null,"created_at":1796630776410},{"address":"FtVq2huUhU33TNmEbmEQb4kwDEfZeU9tFvBgk7mwWnBx","label":"Trader FtVq..WnBx","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":14.76,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":2656.4,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796627092000,"audited_at":null,"created_at":1796630895593},{"address":"Fb6gYTiiFzSwmo1psQ9JQffNf25J1wa3BdMQvUBArSqs","label":"Trader Fb6g..rSqs","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":11.39,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":2049.9,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796627959000,"audited_at":null,"created_at":1796630760209},{"address":"AupggqtgzCBBA6B1riDHEbP3EBRdMpEUqXD95yefLUju","label":"Trader Aupg..LUju","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":10.13,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1823.6,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796625239000,"audited_at":null,"created_at":1796630760209},{"address":"A2DHPh33omrwE2T9m5dnhhrAL78pE4sm5UZXNL9xWWcW","label":"Trader A2DH..WWcW","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":8.99,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1618.8,"total_sell_usd":799.2,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796628458000,"audited_at":null,"created_at":1796630895593},{"address":"F1Mtwjg9wt9JXkABtDmDNGsxS2mGLx4pe3WpeBoiDPPy","label":"Trader F1Mt..DPPy","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":7.34,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1321.6,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796618446000,"audited_at":null,"created_at":1796630895593},{"address":"Bfk41gdKRKgKffPA7L6yiq6o7bGgFeHr9eB7RbSzavu3","label":"Trader Bfk4..avu3","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":6.87,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1236.6,"total_sell_usd":911.2,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796625974000,"audited_at":null,"created_at":1796630776410},{"address":"DwYu9iu3GLVW3csHv1hh9Q8yfT8YibGFguv16fSnDFDC","label":"Trader DwYu..DFDC","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":9.33,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":3360.2,"total_sell_usd":3425.8,"score":56,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"SATINU","last_token_mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","last_seen_at":1796630017000,"audited_at":null,"created_at":1796630980946},{"address":"G9qzWWJV1LVQNGEDfkhFTmXeeaEA3fsFg81CQJ1TVosJ","label":"Trader G9qz..VosJ","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":17.11,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":3080,"total_sell_usd":4007.2,"score":56,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"SATINU","last_token_mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","last_seen_at":1796630462000,"audited_at":null,"created_at":1796630980946},{"address":"8cEasAS8Ro1et4PKVJG1cczDGeM3HktnfBnCg5QRCc9w","label":"Trader 8cEa..Cc9w","role":"Whale Buyer","tier":"A","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":10.73,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1931.2,"total_sell_usd":2345.5,"score":56,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796635370000,"audited_at":null,"created_at":1796635744916},{"address":"9W51EXzSdx1y466D555acotKJFfKB8fsP3NK8kRLJXdD","label":"Trader 9W51..JXdD","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":0.64,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":342.9,"total_sell_usd":0,"score":72,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796628839000,"audited_at":null,"created_at":1796630798141},{"address":"CBXuKTC3JAHjCvUeCXF2mXJazBqATDExQRxZi1iqQcDa","label":"Trader CBXu..QcDa","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":0.59,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":316.4,"total_sell_usd":0,"score":71,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796627336000,"audited_at":null,"created_at":1796630895593},{"address":"2k6ZuyfE4khMDFBAH3qbXaDzVrgUU9oz5Sk7NynVfQEG","label":"Trader 2k6Z..fQEG","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":0.82,"trades_per_day":null,"pnl_sol":null,"tokens_hit":2,"total_buy_usd":294.6,"total_sell_usd":1297.3,"score":66,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796629315000,"audited_at":null,"created_at":1796630760209},{"address":"8rvQoCUkGXDpfWYshNNcXpk4LrYmxocqyh4vSxeAeHkh","label":"Trader 8rvQ..eHkh","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":6.22,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":6717.7,"total_sell_usd":685.6,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796622726000,"audited_at":null,"created_at":1796630895593},{"address":"GLc9yuBcdUsTMZEDwFYYTfRRvg924z9mYSoKH5T6c4Hb","label":"Trader GLc9..c4Hb","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":5.43,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1954.9,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796616458000,"audited_at":null,"created_at":1796630895593},{"address":"4YXgyR7GuTttiKra8bvGmaUBqF9q6BeNsvR2uPNGhEBg","label":"Trader 4YXg..hEBg","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":5.48,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":986.1,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796630209000,"audited_at":null,"created_at":1796630798141},{"address":"69aiAKU3uJMxMLRkUEGFNt6nQ43PiVimE4ZbErJ7VSM1","label":"Trader 69ai..VSM1","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":5.41,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":974.3,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796621373000,"audited_at":null,"created_at":1796630895593},{"address":"CUoyyzxkqs9V1zT6SB8sSgNt4T9TxuJXuvGJkiU2mZFU","label":"Trader CUoy..mZFU","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":5.38,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":968.1,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796622362000,"audited_at":null,"created_at":1796630895593},{"address":"EoAwE2qVd1q9ZjrcNnMQCbnezVAhAdpzkMgRMoaJXx9n","label":"Trader EoAw..Xx9n","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":5,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":899.7,"total_sell_usd":0,"score":63,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Jesus","last_token_mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","last_seen_at":1796622615000,"audited_at":null,"created_at":1796630846565},{"address":"8X1EWF6jw3qrfg8NpMrwPnjmCovDLuW6o4tKQdW3hrF9","label":"Trader 8X1E..hrF9","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":4.49,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1617.1,"total_sell_usd":0,"score":62,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796617654000,"audited_at":null,"created_at":1796630895593},{"address":"6vueXvN2uvwER92nZoL41ewF92y8HCseF2jCxogjH6NM","label":"Trader 6vue..H6NM","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":4.91,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":884.5,"total_sell_usd":0,"score":62,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796616103000,"audited_at":null,"created_at":1796630895593},{"address":"EwnHg8KWvGY5e3Q7MYvxH2JZXPJebqB9Py3fPA7AS6XQ","label":"Trader EwnH..S6XQ","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":4.1,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":737.7,"total_sell_usd":111.1,"score":62,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796628081000,"audited_at":null,"created_at":1796630895593},{"address":"AdZHWsMYDU3Piu3AKx4Snrn1TiYYDrCGMAGLqv8NiSoL","label":"Trader AdZH..iSoL","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.99,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":718.5,"total_sell_usd":0,"score":62,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796629451000,"audited_at":null,"created_at":1796630895593},{"address":"5FUZR44JTppSZEpLXpSfcfa1vCnVfmpKfNdAZFq2QinA","label":"Trader 5FUZ..QinA","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.42,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1846,"total_sell_usd":0,"score":61,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796630753000,"audited_at":null,"created_at":1796630798141},{"address":"EmnB5auBSUvp4XMnnrpmiYc9V6UD6WPG6LCXqQs6qwZL","label":"Trader EmnB..qwZL","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.82,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":688.1,"total_sell_usd":456.1,"score":61,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796629901000,"audited_at":null,"created_at":1796630760209},{"address":"2Qnk7gPggJJLGikNs7iXo6gnmDhGbWrPhX2kYCLEJ1Yr","label":"Trader 2Qnk..J1Yr","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.53,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":636.3,"total_sell_usd":0,"score":61,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Jesus","last_token_mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","last_seen_at":1796626215000,"audited_at":null,"created_at":1796630846565},{"address":"31F1fqz7LfQUaLGtKdhEEygVzjxekBPoZLGRvgBUx64M","label":"Trader 31F1..x64M","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.46,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":623.4,"total_sell_usd":0,"score":61,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796626590000,"audited_at":null,"created_at":1796630895593},{"address":"8CCb5QnL2viBUDvb6piyuawe7h4WwP2RdAiN52au22Wh","label":"Trader 8CCb..22Wh","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.39,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":610.7,"total_sell_usd":450,"score":61,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796627109000,"audited_at":null,"created_at":1796630895593},{"address":"FQ4vnXESRs4UhwvQYekaCMKjtN8JYTzen7eKDSZSTEBG","label":"Trader FQ4v..TEBG","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.27,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":589,"total_sell_usd":0,"score":61,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796625895000,"audited_at":null,"created_at":1796630895593},{"address":"3X68Rcar7m6nZNH4nUJnjAaFEVWTwU7UV4QPGFEpdmjk","label":"Trader 3X68..dmjk","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.09,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1112.6,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796629374000,"audited_at":null,"created_at":1796630798141},{"address":"DsAfB4Veq6kg2ZufZTtQNRuAmkgognG7eWS1uhYtVhgn","label":"Trader DsAf..Vhgn","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.91,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1049.4,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796625518000,"audited_at":null,"created_at":1796630895593},{"address":"2ur6QgdT4sqTUS2ezcKxTTVTgyeboF8S4di68r7AV4WF","label":"Trader 2ur6..V4WF","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.52,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":908.3,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796627603000,"audited_at":null,"created_at":1796630895593},{"address":"BkbtvEGSyCqChwzwA9KJFWdLd4RwW9Ps78WUgpQ1Qrun","label":"Trader Bkbt..Qrun","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.02,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":543.4,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796625684000,"audited_at":null,"created_at":1796630760209},{"address":"C7ZJgTRJG3d1cRkiQgXcvLngecAja4ZXRh6Jt6Np8Hyq","label":"Trader C7ZJ..8Hyq","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3.01,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":541.5,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796628623000,"audited_at":null,"created_at":1796630895593},{"address":"9VCyZYby9mnPXeRuKszXfAs2f3Qkxrr1MJ3j3qP2m7C2","label":"Trader 9VCy..m7C2","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":3,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":540.6,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630233000,"audited_at":null,"created_at":1796630895593},{"address":"Gp85nQJnUXC9iiWyrqFTTCXw4Qgj8Cdw38toCXT2ZW4d","label":"Trader Gp85..ZW4d","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.73,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":491.3,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630387000,"audited_at":null,"created_at":1796630895593},{"address":"B9aoCBA4PrHLnJ3fmNhDd2hPJd87YotPtSFwr3583ztG","label":"Trader B9ao..3ztG","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.68,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":482.6,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796612714000,"audited_at":null,"created_at":1796630895593},{"address":"85VaAZC9cMvgdVUVKX5KcYrAPJX2ze23kBmc6VdLqq8T","label":"Trader 85Va..qq8T","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.62,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":472,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796631549000,"audited_at":null,"created_at":1796635744916},{"address":"7wEx2a2USpNg1iNVDwXTYWvfZtYDvHnUv8L56795Jz3H","label":"Trader 7wEx..Jz3H","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.61,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":470.2,"total_sell_usd":466.5,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796633177000,"audited_at":null,"created_at":1796635744916},{"address":"5rQ6CQSFgMiGFELWYnKtVZ57eKm7gjgtNKrsEKGgWY4y","label":"Trader 5rQ6..WY4y","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.58,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":464.4,"total_sell_usd":0,"score":60,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796628955000,"audited_at":null,"created_at":1796630895593},{"address":"14bbSX2rC7Vpmj52f7rPGbBs321yvYQMY3zCCkq3fVaN","label":"Trader 14bb..fVaN","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.14,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":2692.5,"total_sell_usd":2264.2,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796630644000,"audited_at":null,"created_at":1796630776410},{"address":"AoGefnxF5CbZvbd2cvxv4Ex1E5j86dqEjehazRuMcMFe","label":"Trader AoGe..cMFe","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.08,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1496.1,"total_sell_usd":1453.9,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796625546000,"audited_at":null,"created_at":1796630760209},{"address":"27MHyyuGGkA7vunXPs7y7Pt1ZSpxkQ3Xg7Vc3wpbc4RS","label":"Trader 27MH..c4RS","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.34,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1261.8,"total_sell_usd":1139.6,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796625584000,"audited_at":null,"created_at":1796630776410},{"address":"BvXVTECSguBBojAcJU5gaVuWcn9XMDYqwV23NHdJe8Vv","label":"Trader BvXV..e8Vv","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.18,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1178.6,"total_sell_usd":1110.9,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796628012000,"audited_at":null,"created_at":1796630776410},{"address":"EZWMhmZcnDpjFDvfP8kcjDkD7Fzb26Hg4nPMF2Xv1RJq","label":"Trader EZWM..1RJq","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.48,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":445.6,"total_sell_usd":325.9,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Jesus","last_token_mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","last_seen_at":1796630670000,"audited_at":null,"created_at":1796630846565},{"address":"GE4st9ZNtqgacChM7R5qu1PtZN91aov5gHnJdXLMX6Fc","label":"Trader GE4s..X6Fc","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.45,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":440.6,"total_sell_usd":422.8,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796631523000,"audited_at":null,"created_at":1796630776410},{"address":"7MsgeCYnRTEM3o7vrdKA6R1yysMc8PVSQLst4BnDPpYG","label":"Trader 7Msg..PpYG","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.44,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":439.1,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796630954000,"audited_at":null,"created_at":1796631366666},{"address":"E5CBbXMUVQdhPMDnQpbiuAuaTFP4ohNkyQP9QdrHviT8","label":"Trader E5CB..viT8","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.39,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":430.3,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630432000,"audited_at":null,"created_at":1796630895593},{"address":"9G5UDBrh7gh8VNruqXYcu12Se1HJv4e1SyD8Np3Ap3yH","label":"Trader 9G5U..p3yH","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.36,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":424.1,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796615076000,"audited_at":null,"created_at":1796630895593},{"address":"sY6nEJ6ex4gTZUcVaaj96uEPcKDa69jwyZ6n7Co4Gt1","label":"Trader sY6n..4Gt1","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.33,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":419.6,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796631838000,"audited_at":null,"created_at":1796635744916},{"address":"GPu9GcN34fejgnvnqkdYsrRWvYozQvF1xdoPhSw8ikwb","label":"Trader GPu9..ikwb","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.22,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":400.4,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Jesus","last_token_mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","last_seen_at":1796627153000,"audited_at":null,"created_at":1796630846565},{"address":"9n2nK6tnXyX6viankaYWCGHj8V33yxSkeRSMg5zpkZuh","label":"Trader 9n2n..kZuh","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.1,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":377.6,"total_sell_usd":372.6,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796630589000,"audited_at":null,"created_at":1796630895593},{"address":"DvCGLwDQQaKD6hRJ57dyx95ooeGTsdVQa4K9Gmv2nYfx","label":"Trader DvCG..nYfx","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.09,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":377.1,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796627797000,"audited_at":null,"created_at":1796630760209},{"address":"GDAtwgeoSik1aAnqPSehe8mgL4fZRhQmYfyxGw5tZ7tX","label":"Trader GDAt..Z7tX","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.09,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":377,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796627648000,"audited_at":null,"created_at":1796630798141},{"address":"8D8FmQE2K82uE4BkmRqVg6FFBPEearqGR2hNkUsFPXd","label":"Trader 8D8F..FPXd","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.07,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":373.4,"total_sell_usd":370.7,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796631062000,"audited_at":null,"created_at":1796631494328},{"address":"AkzxTkpfxdi7dhPGVvX5aNh63Jw7ovMRmVHoBBhiuSTZ","label":"Trader Akzx..uSTZ","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.03,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":364.6,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796630489000,"audited_at":null,"created_at":1796630776410},{"address":"4y54bkRaSS7LZhgHG7wa9CdAiGBNmfXV2AaS7kNyLttX","label":"Trader 4y54..LttX","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.02,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":363.9,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796634559000,"audited_at":null,"created_at":1796635744916},{"address":"GopMJmden8mjNjdPegpHCDmNP9Ge5Pwws4EFTBh38SL1","label":"Trader GopM..8SL1","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":2.01,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":361.7,"total_sell_usd":355.8,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796629429000,"audited_at":null,"created_at":1796630776410},{"address":"NA9Xjv26AcbwBAdPuYVbCVXMTLpBPdszh6kyKSvkYiS","label":"Trader NA9X..kYiS","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.98,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":356,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796621382000,"audited_at":null,"created_at":1796630895593},{"address":"E2wW5GDYTZ8f4XkudXqTEsM4A61mBPQ1Hwk2oCAgjaZM","label":"Trader E2wW..jaZM","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.97,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":355.2,"total_sell_usd":0,"score":59,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796613253000,"audited_at":null,"created_at":1796630895593},{"address":"7pHqQ5582B3KJKfPUm8snPiGsMy561F1iYA98Ax8ofpi","label":"Trader 7pHq..ofpi","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.57,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1412.3,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796625587000,"audited_at":null,"created_at":1796630760209},{"address":"AZjGAcpEU1aK7zR4jerwpf23vczXRakW7htsRS5MwUMQ","label":"Trader AZjG..wUMQ","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.79,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":642.7,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796635033000,"audited_at":null,"created_at":1796635744916},{"address":"8rn4qbsxTTnSqahJya6pKPo3X8RCsTQi3AcDdyocpTp8","label":"Trader 8rn4..pTp8","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.77,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":635.4,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796626664000,"audited_at":null,"created_at":1796630776410},{"address":"2tj9V7RAr2uagrU2ThANEVBUTcpRLKpsxW4J88KhXPjA","label":"Trader 2tj9..XPjA","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.68,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":603.1,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796628993000,"audited_at":null,"created_at":1796630895593},{"address":"9JLWLJPLGPyvqFyMZAL576xVrnjP7sfmaHKexMf5819s","label":"Trader 9JLW..819s","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.67,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":601.7,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796625736000,"audited_at":null,"created_at":1796630760209},{"address":"3PZx5HCUSsQxz6g1kPqSL1QKnz3pBraV7o6ivwj4h3jf","label":"Trader 3PZx..h3jf","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.65,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":594,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796633616000,"audited_at":null,"created_at":1796635744916},{"address":"J3TynzSH5MHLUuTy32kbXJpBv5tA6rFM4jGZa5RfU5JP","label":"Trader J3Ty..U5JP","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.63,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":587.4,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796632754000,"audited_at":null,"created_at":1796635744916},{"address":"9vfpZAPM83DEBNsPN1eP3K3Q9cVmAReqrDbas7KYZo6N","label":"Trader 9vfp..Zo6N","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.95,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":351.1,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"BITCOINER","last_token_mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","last_seen_at":1796630992000,"audited_at":null,"created_at":1796631494328},{"address":"2UMiWPsvESHs7xjV9XbQoMHb43W9YPvbCSB7MabFmT3G","label":"Trader 2UMi..mT3G","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.93,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":348.1,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796629385000,"audited_at":null,"created_at":1796630895593},{"address":"94bZnjwmnWuL4ENbSVHF8vb7S1184HpRyPZy7DQJyxdK","label":"Trader 94bZ..yxdK","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.93,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":346.7,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796630669000,"audited_at":null,"created_at":1796630776410},{"address":"6Dttxf1yXVxNbDVUo613ah8n1aTKYgKYyae4ajJXjv7E","label":"Trader 6Dtt..jv7E","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.91,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":344.6,"total_sell_usd":244.8,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796627529000,"audited_at":null,"created_at":1796630895593},{"address":"9kKzuTjr3GCqawKqrA3Kypvs6h5vZva7GCicC2WPsjN3","label":"Trader 9kKz..sjN3","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.79,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":321.6,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796628131000,"audited_at":null,"created_at":1796630895593},{"address":"7mr814AYoQ786LY6bJBUEJNbCESnWRpN9HRShnrCoFe3","label":"Trader 7mr8..oFe3","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.76,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":316.4,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796624666000,"audited_at":null,"created_at":1796630895593},{"address":"BG3ALLVe3DBDkt7qqmyABv4ZQvhdW7rY2hNDMEQtNPFT","label":"Trader BG3A..NPFT","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.75,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":315.3,"total_sell_usd":306,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796630825000,"audited_at":null,"created_at":1796630776410},{"address":"D9Z4gmwaP8F4CxGq4XZWQtv4rDP9CxdztGeiWNLsAfk","label":"Trader D9Z4..sAfk","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.72,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":310.1,"total_sell_usd":80.7,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796628679000,"audited_at":null,"created_at":1796630895593},{"address":"AP61XqjExQuphNTJLDJgHWXjK5RefgFahm42gqMzRhvy","label":"Trader AP61..Rhvy","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.71,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":308.6,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630503000,"audited_at":null,"created_at":1796630895593},{"address":"6KdwQxpeSY7XiGZWoueX9dUB2cAZ5jxQF1PGgxMVgofv","label":"Trader 6Kdw..gofv","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.71,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":308.4,"total_sell_usd":279.1,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796625413000,"audited_at":null,"created_at":1796630895593},{"address":"72tAZjqymv4J2KHDPd3rzFkPL78tj556K32BJgBmBu5D","label":"Trader 72tA..Bu5D","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.71,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":307.5,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630232000,"audited_at":null,"created_at":1796630895593},{"address":"Dgu5kqSMdstcTPxsKcT45SHryaToxEEf54uDyUuTtz7P","label":"Trader Dgu5..tz7P","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.71,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":307.3,"total_sell_usd":298,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796630251000,"audited_at":null,"created_at":1796630895593},{"address":"9MQpMgAtTyuP4v381QcYZLNc8rWrmWBVnDQZzgGWL5mh","label":"Trader 9MQp..L5mh","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.69,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":304.8,"total_sell_usd":301,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796616885000,"audited_at":null,"created_at":1796630895593},{"address":"AQuanixgxLqTrL9nvNvfFQUB29qJHebwfT39Yo4cPqQR","label":"Trader AQua..PqQR","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.68,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":302.5,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"SATINU","last_token_mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","last_seen_at":1796628191000,"audited_at":null,"created_at":1796630980946},{"address":"6dJr8eBaZWrDz5YUaTJAF5ysomG1eDQAak45zyuZkiXQ","label":"Trader 6dJr..kiXQ","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.68,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":302,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796612620000,"audited_at":null,"created_at":1796630895593},{"address":"AFawfsgn3ubUMWDSQzYEV8BLwSRFf38AukdJgLvC4QdH","label":"Trader AFaw..4QdH","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.67,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":301.1,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"SATINU","last_token_mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","last_seen_at":1796628533000,"audited_at":null,"created_at":1796630980946},{"address":"2NT67EoWqtpf5UvpvEhnVEuWZUuieGeQvfYjwGUvgNpp","label":"Trader 2NT6..gNpp","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.67,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":301,"total_sell_usd":296.2,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796620746000,"audited_at":null,"created_at":1796630895593},{"address":"82EYKt6ZKXojU3hMnpK8zEtcUxGCF7bkhUczHqSwuJa8","label":"Trader 82EY..uJa8","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.66,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":298.6,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796626968000,"audited_at":null,"created_at":1796630895593},{"address":"5YZYgD2QqKoB4kmUoy8w5Uduvr223fZzvSQ6necL5arc","label":"Trader 5YZY..5arc","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.65,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":297.7,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"SATINU","last_token_mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","last_seen_at":1796626906000,"audited_at":null,"created_at":1796630980946},{"address":"7y5Q6YgBZ8L25spdHKJe3tybuotX43iXjEsp55FDiQVo","label":"Trader 7y5Q..iQVo","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.62,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":292.3,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"SATINU","last_token_mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","last_seen_at":1796627151000,"audited_at":null,"created_at":1796630980946},{"address":"FMc119xsSzQpoMaVKvVAh5b9Qid5e48ckJuNzVfp7cvs","label":"Trader FMc1..7cvs","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.62,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":291.4,"total_sell_usd":0,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796627356000,"audited_at":null,"created_at":1796630760209},{"address":"A5xV2ntXJKvUyCXoMfhg5nJBH5Ly1GcNqTz2L2o2CrhX","label":"Trader A5xV..CrhX","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.62,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":291.1,"total_sell_usd":288.4,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796633074000,"audited_at":null,"created_at":1796635744916},{"address":"B77qT7BY6cPTmZzWHyrnYcsytvFqQL3Js8FKDRH7K1Br","label":"Trader B77q..K1Br","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.57,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":282.6,"total_sell_usd":224.4,"score":58,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796620784000,"audited_at":null,"created_at":1796630895593},{"address":"9C7Qb2GWFJAPofbi3THzWWAufaEn5vaCis6y9atH6wyQ","label":"Trader 9C7Q..6wyQ","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.26,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1130.5,"total_sell_usd":1056.6,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796625862000,"audited_at":null,"created_at":1796630776410},{"address":"4dmGMP2uayu9Ka3EAnNyGsniSghjLSHPNGkLVjRwZog1","label":"Trader 4dmG..Zog1","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.25,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1129.2,"total_sell_usd":708.8,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"LAURA","last_token_mint":"FugyvQb7hrg71eL8iWu6cpZvg9HyJBXN761dzxNFpump","last_seen_at":1796629832000,"audited_at":null,"created_at":1796630895593},{"address":"99QbDV2M2x2ovjWgEDTdjVkJRi7BJkALSyYmTvBo7rpg","label":"Trader 99Qb..7rpg","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.55,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1112.6,"total_sell_usd":0,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Pois","last_token_mint":"CM65K38bqGePYkNQBjGRRDYMhyxgh9xTQg2HPQTFpump","last_seen_at":1796628091000,"audited_at":null,"created_at":1796630895593},{"address":"ANzxCn4T2ZbBWodHwAuEqkmZHtP6ZLymYHrp7SG2Ckkc","label":"Trader ANzx..Ckkc","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.49,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":1070.1,"total_sell_usd":596.6,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796634404000,"audited_at":null,"created_at":1796630776410},{"address":"8AB6FxKLS3zDQRTDdtEZjN1auRxqHPrkWLdrNvfysjyu","label":"Trader 8AB6..sjyu","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.46,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":790.2,"total_sell_usd":0,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"MEME","last_token_mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","last_seen_at":1796625914000,"audited_at":null,"created_at":1796630776410},{"address":"4xbeoxDPTUeiaAvt5afxNtLHPYqUW7Xb3X4sK8sMvCqQ","label":"Trader 4xbe..vCqQ","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.36,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":732,"total_sell_usd":0,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796621319000,"audited_at":null,"created_at":1796630895593},{"address":"7DPJhYC4UUa2CnFXNW9MPui4AdpBU9xGkTehzJ5e8wQf","label":"Trader 7DPJ..8wQf","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.55,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":558.4,"total_sell_usd":0,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Suzy","last_token_mint":"HLXa8TgMpY2Q3FCHDRHuYteAgF12H2aeSeweSr72pump","last_seen_at":1796622968000,"audited_at":null,"created_at":1796630895593},{"address":"93sgGDwJ5DyzPT9EtEzd35cRSb9cy85vu6T1WghZU5KU","label":"Trader 93sg..U5KU","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.53,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":551.5,"total_sell_usd":0,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"SATINU","last_token_mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","last_seen_at":1796628943000,"audited_at":null,"created_at":1796630980946},{"address":"3P9gKKXoYHtkxcc7LfzhgaXWEFbnUKseuKbrKkW34jhu","label":"Trader 3P9g..4jhu","role":"Mid-Cap Buyer","tier":"WATCH","source":"gecko","winrate":null,"median_x":null,"avg_hold_min":null,"avg_bet_sol":1.53,"trades_per_day":null,"pnl_sol":null,"tokens_hit":1,"total_buy_usd":550.8,"total_sell_usd":0,"score":57,"is_manual":0,"is_banned":0,"ban_reason":null,"last_token_symbol":"Blip","last_token_mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","last_seen_at":1796629070000,"audited_at":null,"created_at":1796630760209}]},"walletJobRunning":false,"journal":{"total":6,"favoritesCount":0,"favoriteMints":[],"hit3xPct":0,"hit2xPct":0,"streamStats":[{"label":"Staircase","total":1,"pct3x":0,"pct2x":0,"medianX":1.01},{"label":"Wallet-First + Reversal","total":2,"pct3x":0,"pct2x":0,"medianX":1.06},{"label":"Wallet-First","total":2,"pct3x":0,"pct2x":0,"medianX":1.05},{"label":"Reversal -60..80%","total":1,"pct3x":0,"pct2x":0,"medianX":1}],"factorStats":[{"id":"score75","label":"Score ≥ 75","total":2,"pct2x":0,"pct3x":0,"medianX":1.06,"avgX":1.03},{"id":"smart","label":"Smart Wallets ≥ 1","total":4,"pct2x":0,"pct3x":0,"medianX":1.05,"avgX":1.03}],"entries":[{"id":6,"mint":"467MibxQuzAGcHPCyCrisDMkgq457Do2fR42E12qpump","symbol":"SCHROD","stream":"staircase","stream_label":"Staircase","score":69,"entry_mcap":352168,"entry_price":0.0003522,"current_mcap":356394,"peak_mcap":356394,"min_mcap":352168,"max_x":1.01,"max_dd_pct":0,"smart_count":0,"verdict":"ACTIVE","created_at":1796631033521,"updated_at":1796631090234,"closed_at":null,"is_favorite":0,"factors":{}},{"id":5,"mint":"wjtfbqJa2fGybxjmL7gqft2fW8S7mBRnx6aXDNTpump","symbol":"SATINU","stream":"wallet","stream_label":"Wallet-First + Reversal","score":73,"entry_mcap":501400,"entry_price":0.0005014,"current_mcap":431469,"peak_mcap":501400,"min_mcap":431469,"max_x":1,"max_dd_pct":-13.9,"smart_count":2,"verdict":"ACTIVE","created_at":1796630980948,"updated_at":1796631090234,"closed_at":null,"is_favorite":0,"factors":{}},{"id":4,"mint":"4nudep46jxo3zfFX17dtVGDSrw2PGGHuVioxXLbypump","symbol":"Jesus","stream":"wallet","stream_label":"Wallet-First + Reversal","score":84,"entry_mcap":100700,"entry_price":0.0001008,"current_mcap":106749,"peak_mcap":106749,"min_mcap":100700,"max_x":1.06,"max_dd_pct":0,"smart_count":3,"verdict":"ACTIVE","created_at":1796630846567,"updated_at":1796631090234,"closed_at":null,"is_favorite":0,"factors":{}},{"id":3,"mint":"CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH","symbol":"BITCOINER","stream":"wallet","stream_label":"Wallet-First","score":68,"entry_mcap":230178,"entry_price":0.0002305,"current_mcap":241778,"peak_mcap":241778,"min_mcap":230178,"max_x":1.05,"max_dd_pct":0,"smart_count":5,"verdict":"ACTIVE","created_at":1796630798158,"updated_at":1796631090234,"closed_at":null,"is_favorite":0,"factors":{}},{"id":2,"mint":"2V1VcRwbu9qpdfApnZ8iMwX8dTjZJK8eRy55jR5Upump","symbol":"Blip","stream":"wallet","stream_label":"Wallet-First","score":78,"entry_mcap":364985,"entry_price":0.0003735,"current_mcap":341228,"peak_mcap":364985,"min_mcap":341228,"max_x":1,"max_dd_pct":-6.5,"smart_count":3,"verdict":"ACTIVE","created_at":1796630787191,"updated_at":1796631090234,"closed_at":null,"is_favorite":0,"factors":{}},{"id":1,"mint":"6sqbUWRHPWTDcNoyd21iL3YQLUt8o2dNprhRx1Sdpump","symbol":"MEME","stream":"reversal","stream_label":"Reversal -60..80%","score":67,"entry_mcap":576667,"entry_price":0.0005766,"current_mcap":524900,"peak_mcap":576667,"min_mcap":515013,"max_x":1,"max_dd_pct":-10.7,"smart_count":0,"verdict":"ACTIVE","created_at":1796630665063,"updated_at":1796631090234,"closed_at":null,"is_favorite":0,"factors":{}}]},"settings":{"minMcap":80000,"maxMcap":1200000,"minLiquidity":25000,"minAgeMinutes":45,"minVolume1h":12000,"reversalMinPeakMcap":250000,"reversalMinDrawdown":50,"reversalMaxDrawdown":86,"maxTop10Pct":35,"alertScoreThreshold":65,"scanIntervalSec":120,"walletDiscoveryIntervalMin":30,"heliusApiKey":"","birdeyeApiKey":"","heliusConfigured":false},"logs":[{"id":20,"level":"info","module":"scanner","message":"Ручная проверка $MEME (6sqbU..): Score 64/100 (ACTIVE)","ts":1796635744931},{"id":19,"level":"info","module":"scanner","message":"Старт сканирования рынка (MCap $80K–$1200K, Liq ≥ $25K)...","ts":1796631445071},{"id":18,"level":"info","module":"scanner","message":"Старт сканирования рынка (MCap $80K–$1200K, Liq ≥ $25K)...","ts":1796631339095},{"id":17,"level":"info","module":"system","message":"Solana Radar запущен на http://localhost:3456","ts":1796631337586},{"id":16,"level":"info","module":"scanner","message":"Скан завершен за 99.7с: найдено 91 пар → в диапазоне 8 → разобрано 8 (живых: 8, отсеяно: 0)","ts":1796631069747},{"id":15,"level":"info","module":"journal","message":"Записан сигнал в журнал: $SCHROD @ $352K (Staircase, Score 69)","ts":1796631033521},{"id":14,"level":"info","module":"journal","message":"Записан сигнал в журнал: $SATINU @ $501K (Wallet-First + Reversal, Score 73)","ts":1796630980948},{"id":13,"level":"info","module":"scanner","message":"Старт сканирования рынка (MCap $80K–$1200K, Liq ≥ $25K)...","ts":1796630970051},{"id":12,"level":"info","module":"wallets","message":"Поиск кошельков завершен: 5 пулов, +623 свопов, кандидатов 156, в Tier S/A: 26 (без Helius ключа — работает keyless-майнинг)","ts":1796630895615},{"id":11,"level":"info","module":"wallets","message":"Запуск цикла поиска смарт-кошельков...","ts":1796630846569},{"id":10,"level":"info","module":"scanner","message":"Скан завершен за 115.1с: найдено 91 пар → в диапазоне 8 → разобрано 8 (живых: 8, отсеяно: 0)","ts":1796630846568},{"id":9,"level":"info","module":"journal","message":"Записан сигнал в журнал: $Jesus @ $101K (Wallet-First + Reversal, Score 84)","ts":1796630846567},{"id":8,"level":"info","module":"journal","message":"Записан сигнал в журнал: $BITCOINER @ $230K (Wallet-First, Score 68)","ts":1796630798158},{"id":7,"level":"info","module":"journal","message":"Записан сигнал в журнал: $Blip @ $365K (Wallet-First, Score 78)","ts":1796630787191},{"id":6,"level":"info","module":"scanner","message":"Старт сканирования рынка (MCap $80K–$1200K, Liq ≥ $25K)...","ts":1796630731473},{"id":5,"level":"info","module":"system","message":"Solana Radar запущен на http://localhost:3456","ts":1796630729967},{"id":4,"level":"info","module":"wallets","message":"Запуск цикла поиска смарт-кошельков...","ts":1796630676733},{"id":3,"level":"info","module":"journal","message":"Записан сигнал в журнал: $MEME @ $577K (Reversal -60..80%, Score 67)","ts":1796630665063},{"id":2,"level":"info","module":"scanner","message":"Старт сканирования рынка (MCap $80K–$1200K, Liq ≥ $25K)...","ts":1796630633232},{"id":1,"level":"info","module":"system","message":"Solana Radar запущен на http://localhost:3456","ts":1796630631720}],"snapshotAt":1796635744935};</script><!--SNAP_END-->
+
+<script>
+// =========================================================================
+// TRI-MODE ENGINE:
+// 1) Server Mode (http://localhost:3456 or LAN IP) -> full Node+SQLite backend
+// 2) Direct Browser Mode (normal browser) -> live CORS APIs
+// 3) Embedded Snapshot Mode (sandboxed mobile file viewer with no network) -> real latest PC scan!
+// =========================================================================
+const DEFAULT_CFG = {
+  minMcap: 80000, maxMcap: 1200000, minLiquidity: 25000, minAgeMinutes: 45,
+  minVolume1h: 12000, reversalMinPeakMcap: 250000, reversalMinDrawdown: 50,
+  reversalMaxDrawdown: 86, maxTop10Pct: 35, alertScoreThreshold: 65,
+  heliusApiKey: '', heliusConfigured: false
+};
+const BLACKLIST = new Set([
+  'So11111111111111111111111111111111111111112',
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
+  '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh',
+  '7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs',
+  'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+  'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'
+]);
+
+let MODE = 'detecting'; // 'server' | 'browser'
+let STATE = null;
+let activeTab = 'radar';
+let radarFilter = 'all';
+let includeRejected = false;
+let walletFilter = 'all';
+let journalFilter = 'all';
+let selectedMint = null;
+let settingsLoaded = false;
+
+// Browser-mode local state (backed by localStorage when available)
+const LS_KEY = 'solana_radar_browser_v1';
+const BSTORE = (() => {
+  const base = {
+    settings: { ...DEFAULT_CFG },
+    signals: [],
+    wallets: [],
+    walletStatsOverride: null,
+    walletTrades: [],
+    bannedBots: [],
+    favorites: [],
+    journal: [],
+    logs: [],
+    stats: { lastRunAt: null, rejected24h: 0 },
+    scanInProgress: false,
+    walletJobRunning: false,
+    isSnapshotOnly: false
+  };
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      Object.assign(base, parsed, { settings: { ...DEFAULT_CFG, ...(parsed.settings || {}) } });
+      if (!Array.isArray(base.favorites)) base.favorites = [];
+    }
+  } catch {}
+  if (window.__EMBEDDED_SNAPSHOT__) {
+    const sn = window.__EMBEDDED_SNAPSHOT__;
+    if (!base.signals.length || (sn.snapshotAt || 0) > (base.stats?.lastRunAt || 0)) {
+      base.signals = sn.radar?.signals || [];
+      base.wallets = sn.wallets?.list || [];
+      base.walletStatsOverride = sn.wallets?.stats || null;
+      const jByMint = new Map((base.journal || []).map(j => [j.mint, j]));
+      for (const sj of (sn.journal?.entries || [])) {
+        if (!jByMint.has(sj.mint)) jByMint.set(sj.mint, sj);
+      }
+      base.journal = [...jByMint.values()].sort((a, b) => (b.created_at || 0) - (a.created_at || 0)).slice(0, 150);
+      base.favorites = [...new Set([...(base.favorites || []), ...(sn.journal?.favoriteMints || [])])];
+      base.logs = sn.logs || [];
+      base.settings = { ...DEFAULT_CFG, ...(sn.settings || {}) };
+      base.stats = {
+        lastRunAt: sn.snapshotAt || sn.radar?.stats?.lastRunAt || Date.now(),
+        rejected24h: sn.radar?.stats?.rejected24h || 0
+      };
+    }
+  }
+  return base;
+})();
+
+function saveBStore() {
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      settings: BSTORE.settings,
+      signals: BSTORE.signals.slice(0, 30),
+      wallets: BSTORE.wallets.slice(0, 150),
+      walletTrades: BSTORE.walletTrades.slice(-600),
+      bannedBots: BSTORE.bannedBots.slice(-200),
+      favorites: BSTORE.favorites.slice(0, 200),
+      journal: BSTORE.journal.slice(0, 150),
+      logs: BSTORE.logs.slice(0, 50),
+      stats: BSTORE.stats
+    }));
+  } catch {}
+}
+
+function bLog(mod, msg, level = 'info') {
+  BSTORE.logs.unshift({ module: mod, message: msg, level, ts: Date.now() });
+  BSTORE.logs = BSTORE.logs.slice(0, 60);
+  if (MODE === 'browser') syncBrowserStateToUI();
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+async function safeFetchJson(url, timeoutMs = 10000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } catch (e) {
+    clearTimeout(t);
+    throw e;
+  }
+}
+
+function analyzeTradesBrowser(rawTrades) {
+  const byW = new Map();
+  for (const t of rawTrades) {
+    if (!byW.has(t.wallet)) byW.set(t.wallet, []);
+    byW.get(t.wallet).push(t);
+  }
+  const wash = new Set(), hft = new Set();
+  for (const [w, list] of byW.entries()) {
+    if (list.length >= 25) { hft.add(w); wash.add(w); continue; }
+    const buys = list.filter(x => x.kind === 'buy'), sells = list.filter(x => x.kind === 'sell');
+    if (buys.length && sells.length) {
+      outer: for (const b of buys) {
+        for (const s of sells) {
+          if (Math.abs(b.blockNumber - s.blockNumber) <= 5) { wash.add(w); break outer; }
+        }
+      }
+    }
+  }
+  const organic = [];
+  let washCut = 0, buyVol = 0, sellVol = 0, buyCnt = 0;
+  const uBuy = new Set(), uSell = new Set();
+  for (const t of rawTrades) {
+    if (wash.has(t.wallet) || t.volumeUsd < 15) { washCut++; continue; }
+    organic.push(t);
+    if (t.kind === 'buy') { buyVol += t.volumeUsd; uBuy.add(t.wallet); buyCnt++; }
+    else { sellVol += t.volumeUsd; uSell.add(t.wallet); }
+  }
+  const tot = buyVol + sellVol;
+  return {
+    organic, hft, washCut,
+    cvdPct: tot > 0 ? Number(((buyVol / tot) * 100).toFixed(1)) : 50,
+    uniqueBuyers: uBuy.size, uniqueSellers: uSell.size,
+    avgBuyUsd: buyCnt > 0 ? Number((buyVol / buyCnt).toFixed(1)) : 0
+  };
+}
+
+function rebuildBrowserWallets() {
+  const banned = new Set(BSTORE.bannedBots);
+  const manualMap = new Map(BSTORE.wallets.filter(w => w.is_manual).map(w => [w.address, w]));
+  const agg = new Map();
+  for (const t of BSTORE.walletTrades) {
+    if (banned.has(t.wallet)) continue;
+    if (!agg.has(t.wallet)) agg.set(t.wallet, { mints: new Set(), buyUsd: 0, sellUsd: 0, buyCnt: 0, lastSym: '', lastTs: 0 });
+    const a = agg.get(t.wallet);
+    a.mints.add(t.mint);
+    if (t.kind === 'buy') { a.buyUsd += t.usd; a.buyCnt++; a.lastSym = t.symbol; }
+    else a.sellUsd += t.usd;
+    if (t.ts > a.lastTs) a.lastTs = t.ts;
+  }
+  const list = [...manualMap.values()];
+  for (const [addr, a] of agg.entries()) {
+    if (manualMap.has(addr) || a.buyCnt < 1 || a.buyUsd < 250) continue;
+    const avg = a.buyUsd / a.buyCnt;
+    const hits = a.mints.size;
+    let tier = 'WATCH', role = 'Mid-Cap Buyer';
+    if (hits >= 3 && avg >= 250) { tier = 'S'; role = 'Dip Buyer'; }
+    else if (hits >= 2 && avg >= 150) { tier = 'A'; role = 'Accumulator'; }
+    else if (avg >= 1200) { tier = 'A'; role = 'Whale Buyer'; }
+    list.push({
+      address: addr, label: 'Trader ' + addr.slice(0, 4) + '..' + addr.slice(-4),
+      role, tier, source: 'gecko', tokens_hit: hits,
+      avg_bet_sol: Number((avg / 180).toFixed(2)),
+      total_buy_usd: Number(a.buyUsd.toFixed(1)),
+      last_token_symbol: a.lastSym, last_seen_at: a.lastTs, is_manual: 0
+    });
+  }
+  const order = { S: 1, CEX: 2, A: 3, WATCH: 4 };
+  list.sort((a, b) => (b.is_manual - a.is_manual) || (order[a.tier] - order[b.tier]) || (b.total_buy_usd - a.total_buy_usd));
+  BSTORE.wallets = list.slice(0, 120);
+}
+
+function extractSolanaAddr(input) {
+  const s = String(input || '').trim();
+  const matches = s.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g);
+  if (!matches || !matches.length) return null;
+  return matches[matches.length - 1];
+}
+
+async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck = false) {
+  const mint = pair.baseToken.address;
+  const symbol = pair.baseToken.symbol || 'TOKEN';
+  const poolAddr = poolOverride || pair.pairAddress;
+  const mcap = Number(pair.marketCap || pair.fdv || 0);
+  const liq = Number(pair.liquidity?.usd || 0);
+  const priceUsd = Number(pair.priceUsd || 0);
+  const vol1h = Number(pair.volume?.h1 || 0);
+  const ageHours = pair.pairCreatedAt ? Number(((Date.now() - Number(pair.pairCreatedAt)) / 3600000).toFixed(1)) : 0;
+
+  let ohlcv = [], rawTrades = [], rug = null;
+  try {
+    const ro = await safeFetchJson(`https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddr}/ohlcv/minute?aggregate=15&limit=96`);
+    ohlcv = (ro?.data?.attributes?.ohlcv_list || []).sort((a, b) => a[0] - b[0]);
+  } catch {}
+  await sleep(isManualCheck ? 900 : 1600);
+  try {
+    const rt = await safeFetchJson(`https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddr}/trades?trade_volume_in_usd_greater_than=15`);
+    rawTrades = (rt?.data || []).map(x => {
+      const a = x.attributes || {};
+      return {
+        blockNumber: Number(a.block_number || 0),
+        ts: a.block_timestamp ? Date.parse(a.block_timestamp) : Date.now(),
+        wallet: a.tx_from_address || '',
+        kind: a.kind || '',
+        volumeUsd: Number(a.volume_in_usd || 0)
+      };
+    }).filter(t => t.wallet && (t.kind === 'buy' || t.kind === 'sell'));
+  } catch {}
+  try {
+    const dr = await safeFetchJson(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`);
+    const known = dr.knownAccounts || {};
+    const mkt = new Set((dr.markets || []).map(m => m.pubkey).filter(Boolean));
+    const nonLp = (dr.topHolders || []).filter(h => {
+      const tp = known[h.owner]?.type || known[h.address]?.type || '';
+      return tp !== 'AMM' && tp !== 'LP' && tp !== 'LOCKER' && !mkt.has(h.owner) && !mkt.has(h.address);
+    });
+    const top10Pct = Number(nonLp.slice(0, 10).reduce((s, h) => s + Number(h.pct || 0), 0).toFixed(2));
+    const sup = Number(dr.token?.supply || 0);
+    const cPct = sup > 0 ? (Number(dr.creatorBalance || 0) / sup) * 100 : 0;
+    rug = {
+      mintAuthority: dr.token?.mintAuthority || null,
+      freezeAuthority: dr.token?.freezeAuthority || null,
+      totalHolders: Number(dr.totalHolders || 0),
+      top10Pct,
+      creatorPct: Number(cPct.toFixed(2)),
+      devStatus: cPct >= 0.2 ? `Holds ${cPct.toFixed(1)}%` : 'Sold (CTO)',
+      insidersCount: Number(dr.graphInsidersDetected || 0)
+    };
+  } catch {}
+
+  let maxH = priceUsd, maxIdx = 0;
+  ohlcv.forEach((c, i) => { if (Number(c[2] || c[4]) > maxH) { maxH = Number(c[2] || c[4]); maxIdx = i; } });
+  const athMcap = priceUsd > 0 ? mcap * Math.max(1, maxH / priceUsd) : mcap;
+  const ddPct = maxH > 0 ? Number(Math.max(0, ((maxH - priceUsd) / maxH) * 100).toFixed(1)) : 0;
+  const rec = ohlcv.slice(-6);
+  const lows = rec.map(c => Number(c[3] || c[4] || priceUsd));
+  const closes = rec.map(c => Number(c[4] || priceUsd));
+  const recMin = lows.length ? Math.min(...lows) : priceUsd;
+  const lastC = closes[closes.length - 1] || priceUsd;
+  const prevC = closes[closes.length - 2] || lastC;
+  const isKnife = ohlcv.length >= 4 && lastC <= recMin * 1.015 && ((lastC - prevC) / (prevC || 1)) * 100 < -10;
+  const isStable = !isKnife && (ohlcv.length - 1 - maxIdx) >= 3 && lastC >= recMin * 1.03;
+  const isRev = athMcap >= cfg.reversalMinPeakMcap && ddPct >= cfg.reversalMinDrawdown && ddPct <= cfg.reversalMaxDrawdown && isStable;
+  const win8 = ohlcv.slice(-8);
+  const isStair = win8.length >= 6 && ddPct <= 38 && !isKnife &&
+    Math.min(...win8.slice(4).map(c => Number(c[3] || c[4]))) > Math.min(...win8.slice(0, 4).map(c => Number(c[3] || c[4]))) * 1.02;
+  const baseStatus = isKnife ? 'Падающий нож' : isRev ? `База после -${Math.round(ddPct)}%` : isStair ? 'Ступеньки вверх' : isStable ? 'Консолидация' : 'Волатильно';
+
+  const tf = analyzeTradesBrowser(rawTrades);
+  if (rawTrades.length === 0) {
+    const b1 = Number(pair.txns?.h1?.buys || 0), s1 = Number(pair.txns?.h1?.sells || 0);
+    if (b1 + s1 > 0) {
+      tf.cvdPct = Number(((b1 / (b1 + s1)) * 100).toFixed(1));
+      tf.uniqueBuyers = b1; tf.uniqueSellers = s1;
+      tf.avgBuyUsd = Number(((vol1h * (b1 / (b1 + s1))) / Math.max(1, b1)).toFixed(1));
+    }
+  } else {
+    for (const b of tf.hft) if (!BSTORE.bannedBots.includes(b)) BSTORE.bannedBots.push(b);
+    for (const t of tf.organic) {
+      if (t.volumeUsd >= 75) BSTORE.walletTrades.push({ wallet: t.wallet, mint, symbol, kind: t.kind, usd: t.volumeUsd, ts: t.ts });
+    }
+    rebuildBrowserWallets();
+  }
+
+  const wMap = new Map(BSTORE.wallets
+    .filter(w => ['S', 'A', 'CEX'].includes(w.tier) && (w.is_manual || w.audited_at || (w.tokens_hit || 0) >= 2))
+    .map(w => [w.address, w]));
+  const wInside = [];
+  const wFlow = new Map();
+  for (const t of tf.organic) {
+    const info = wMap.get(t.wallet);
+    if (!info) continue;
+    if (!wFlow.has(t.wallet)) wFlow.set(t.wallet, { info, buy: 0, sell: 0 });
+    const f = wFlow.get(t.wallet);
+    if (t.kind === 'buy') f.buy += t.volumeUsd; else f.sell += t.volumeUsd;
+  }
+  let trackedCount = 0, holdCount = 0;
+  for (const [addr, f] of wFlow.entries()) {
+    if (f.buy < 50) continue;
+    trackedCount++;
+    const sr = f.sell / f.buy;
+    const ok = sr < 0.25;
+    if (ok) holdCount++;
+    wInside.push({
+      address: addr, name: f.info.label, tier: f.info.tier === 'CEX' ? 'Fresh CEX' : 'Tier ' + f.info.tier,
+      buyUsd: Math.round(f.buy), sol: (f.buy / 180).toFixed(2) + ' SOL',
+      conviction: f.info.avg_bet_sol ? ((f.buy / 180) / f.info.avg_bet_sol).toFixed(1) + '× avg' : '1.0× avg',
+      status: sr >= 0.85 ? 'EXITED' : sr >= 0.25 ? `TP ${Math.round(sr*100)}%` : 'HOLDING', ok
+    });
+  }
+
+  const whaleAgg = new Map();
+  for (const t of tf.organic) {
+    if (wMap.has(t.wallet)) continue;
+    if (!whaleAgg.has(t.wallet)) whaleAgg.set(t.wallet, { buy: 0, sell: 0 });
+    const w = whaleAgg.get(t.wallet);
+    if (t.kind === 'buy') w.buy += t.volumeUsd; else w.sell += t.volumeUsd;
+  }
+  let cleanWhales = 0;
+  for (const [addr, w] of whaleAgg.entries()) {
+    if (w.buy >= 1200 && w.sell <= w.buy * 0.2) {
+      cleanWhales++;
+      if (wInside.length < 6) {
+        wInside.push({
+          address: addr, name: 'Whale ' + addr.slice(0, 4) + '..' + addr.slice(-4),
+          tier: 'New Whale', buyUsd: Math.round(w.buy), sol: (w.buy / 180).toFixed(1) + ' SOL',
+          conviction: 'Clean Buy', status: 'HOLDING', ok: true
+        });
+      }
+    }
+  }
+
+  const rejs = [];
+  if (rug?.mintAuthority) rejs.push('Mint active');
+  if (rug?.freezeAuthority) rejs.push('Freeze active');
+  if (rug && rug.top10Pct > cfg.maxTop10Pct) rejs.push(`Top10 ${rug.top10Pct}%`);
+  if (isKnife && holdCount === 0) rejs.push('Падающий нож');
+  if (rawTrades.length >= 20 && tf.cvdPct < 38) rejs.push(`CVD ${tf.cvdPct}%`);
+
+  const rangeNotes = [];
+  if (mcap < cfg.minMcap) rangeNotes.push(`MCap ниже фильтра (${fmtUsd(mcap)} < ${fmtUsd(cfg.minMcap)})`);
+  if (mcap > cfg.maxMcap) rangeNotes.push(`MCap выше фильтра (${fmtUsd(mcap)} > ${fmtUsd(cfg.maxMcap)})`);
+  if (liq < cfg.minLiquidity) rangeNotes.push(`Низкая ликва (${fmtUsd(liq)})`);
+
+  let smartSc = 30;
+  if (holdCount >= 3) smartSc = 95;
+  else if (holdCount === 2) smartSc = 88;
+  else if (holdCount === 1) smartSc = 74;
+  else if (trackedCount > 0 && holdCount === 0) smartSc = 32;
+  else if (cleanWhales >= 3) smartSc = 66;
+  else if (cleanWhales >= 1) smartSc = 52;
+
+  const volSc = Math.round(Math.min(100, Math.max(20, (tf.cvdPct - 30) * 1.4 + Math.min(35, tf.uniqueBuyers * 0.8))));
+  let safeSc = 60;
+  if (rug) {
+    safeSc = 90 - (rug.top10Pct > 25 ? 24 : rug.top10Pct > 20 ? 12 : 0) + (rug.creatorPct === 0 ? 8 : -15) - (rug.insidersCount > 25 ? 15 : 0);
+    safeSc = Math.max(15, Math.min(100, safeSc));
+  }
+  const structSc = isRev ? 86 : isStair ? 82 : isStable ? 68 : isKnife ? 20 : 50;
+  const score = Math.round(smartSc * 0.35 + volSc * 0.25 + safeSc * 0.25 + structSc * 0.15);
+
+  let stream = 'reversal', stream_label = 'Reversal -60..80%';
+  if (holdCount >= 1 && isRev) { stream = 'wallet'; stream_label = 'Wallet-First + Reversal'; }
+  else if (holdCount >= 1) { stream = 'wallet'; stream_label = 'Wallet-First'; }
+  else if (isStair) { stream = 'staircase'; stream_label = 'Staircase'; }
+  else if (!isRev) { stream = 'staircase'; stream_label = 'Mid-Cap Pulse'; }
+
+  const step = Math.max(1, Math.floor(ohlcv.length / 22));
+  const spark = ohlcv.filter((_, i) => i % step === 0).map(c => Number(c[4] || 0));
+  if (priceUsd) spark.push(priceUsd);
+
+  const status = rejs.length ? 'REJECTED' : 'ACTIVE';
+  const smartSummary = trackedCount
+    ? `${trackedCount} смарт(ов) • ${holdCount}/${trackedCount} держат`
+    : (cleanWhales ? `${cleanWhales} кит(ов) >$1.2K держат` : 'Смарт-входов пока нет');
+
+  const sigObj = {
+    mint, pool_address: poolAddr, symbol, dex_id: pair.dexId || 'solana',
+    stream, stream_label, score, mcap, ath_mcap: athMcap, drawdown_pct: ddPct,
+    liquidity: liq, volume_1h: vol1h, price_usd: priceUsd, age_hours: ageHours,
+    cvd_pct: tf.cvdPct, unique_buyers: tf.uniqueBuyers, avg_buy_usd: tf.avgBuyUsd,
+    wash_filtered: tf.washCut, top10_pct: rug?.top10Pct ?? -1,
+    total_holders: rug?.totalHolders || 0, holders_delta: 0,
+    dev_status: rug?.devStatus || 'Unknown', insiders_count: rug?.insidersCount || 0,
+    base_status: baseStatus, smart_wallets_count: trackedCount,
+    smart_summary: smartSummary,
+    status, reject_reason: rejs.join('; ') || null,
+    rangeNotes, isManualCheck,
+    updated_at: Date.now(),
+    sparkline: spark, volWakeupRatio: 1, walletsInside: wInside,
+    dexUrl: pair.url || `https://dexscreener.com/solana/${mint}`,
+    pillars: [
+      { name: 'Smart Money Flow (35%)', val: smartSc, color: 'var(--success-fill)' },
+      { name: 'Качество объема & CVD (25%)', val: volSc, color: 'var(--info)' },
+      { name: 'Холдеры & Анти-бандл (25%)', val: safeSc, color: 'var(--purple)' },
+      { name: 'Структура базы / Тренд (15%)', val: structSc, color: 'var(--warning-fill)' }
+    ]
+  };
+
+  if (status === 'ACTIVE' || isManualCheck) {
+    const exists = BSTORE.journal.some(j => j.mint === mint && Date.now() - j.created_at < 12 * 3600000);
+    if (!exists) {
+      BSTORE.journal.unshift({
+        mint, symbol, stream, stream_label, score, entry_mcap: mcap,
+        current_mcap: mcap, peak_mcap: mcap, min_mcap: mcap, max_x: 1, max_dd_pct: 0,
+        smart_count: holdCount,
+        is_favorite: BSTORE.favorites.includes(mint) ? 1 : 0,
+        factors: {
+          drawdownPct: ddPct,
+          cvdPct: tf.cvdPct,
+          uniqueBuyers: tf.uniqueBuyers,
+          top10Pct: rug?.top10Pct ?? -1,
+          devStatus: rug?.devStatus || 'Unknown',
+          baseStatus,
+          insidersCount: rug?.insidersCount || 0,
+          liquidity: liq
+        },
+        verdict: status === 'REJECTED' ? 'CHECK (WARN)' : 'ACTIVE',
+        created_at: Date.now()
+      });
+    }
+  }
+
+  return sigObj;
+}
+
+async function checkBrowserTokenByCA(rawInput) {
+  const addr = extractSolanaAddr(rawInput);
+  if (!addr) throw new Error('Вставь корректный Solana CA или ссылку DexScreener/GMGN');
+
+  let pair = null;
+  try {
+    const pairs = await safeFetchJson('https://api.dexscreener.com/tokens/v1/solana/' + addr);
+    if (Array.isArray(pairs) && pairs.length) {
+      pair = pairs.filter(p => p?.chainId === 'solana').sort((a, b) => Number(b?.liquidity?.usd || 0) - Number(a?.liquidity?.usd || 0))[0] || null;
+    }
+  } catch {}
+  if (!pair) {
+    try {
+      const data = await safeFetchJson('https://api.dexscreener.com/latest/dex/pairs/solana/' + addr);
+      const list = Array.isArray(data?.pairs) ? data.pairs : (data?.pair ? [data.pair] : []);
+      pair = list.find(p => p?.chainId === 'solana' && p?.baseToken?.address) || null;
+    } catch {}
+  }
+  if (!pair || !pair.baseToken?.address) {
+    throw new Error('Токен не найден на DexScreener (Solana). Проверь адрес CA.');
+  }
+
+  const sigObj = await evaluatePairBrowser(pair, BSTORE.settings, pair.pairAddress, true);
+  const sigMap = new Map(BSTORE.signals.map(s => [s.mint, s]));
+  sigMap.set(sigObj.mint, sigObj);
+  BSTORE.signals = [...sigMap.values()].sort((a, b) => (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1) || b.score - a.score);
+  saveBStore();
+  bLog('scanner', `Ручная проверка $${sigObj.symbol}: Score ${sigObj.score}/100 (${sigObj.status})`);
+  return sigObj;
+}
+
+async function runBrowserScan() {
+  if (BSTORE.scanInProgress) return;
+  BSTORE.scanInProgress = true;
+  const cfg = BSTORE.settings;
+  bLog('scanner', `Direct Browser скан (MCap $${Math.round(cfg.minMcap/1000)}K–$${Math.round(cfg.maxMcap/1000)}K)...`);
+  syncBrowserStateToUI();
+
+  try {
+    const mints = new Set();
+    const geckoPoolByMint = new Map();
+
+    const [b1, p1, gt1] = await Promise.allSettled([
+      safeFetchJson('https://api.dexscreener.com/token-boosts/latest/v1'),
+      safeFetchJson('https://api.dexscreener.com/token-profiles/latest/v1'),
+      safeFetchJson('https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1')
+    ]);
+    for (const r of [b1, p1]) {
+      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+        for (const it of r.value) if (it?.chainId === 'solana' && it.tokenAddress && !BLACKLIST.has(it.tokenAddress)) mints.add(it.tokenAddress);
+      }
+    }
+    if (gt1.status === 'fulfilled') {
+      for (const it of gt1.value?.data || []) {
+        const m = (it?.relationships?.base_token?.data?.id || '').replace(/^solana_/, '');
+        const pa = it?.attributes?.address;
+        if (m && pa && !BLACKLIST.has(m)) { mints.add(m); geckoPoolByMint.set(m, pa); }
+      }
+    }
+
+    const uniqueMints = [...mints];
+    const byMint = new Map();
+    for (let i = 0; i < uniqueMints.length; i += 30) {
+      const chunk = uniqueMints.slice(i, i + 30);
+      try {
+        const pairs = await safeFetchJson('https://api.dexscreener.com/tokens/v1/solana/' + chunk.join(','));
+        for (const p of Array.isArray(pairs) ? pairs : []) {
+          if (p?.chainId !== 'solana' || !p?.baseToken?.address) continue;
+          const m = p.baseToken.address;
+          const prev = byMint.get(m);
+          if (!prev || Number(p?.liquidity?.usd || 0) > Number(prev?.liquidity?.usd || 0)) byMint.set(m, p);
+        }
+      } catch {}
+    }
+
+    const cands = [];
+    let rejPre = 0;
+    for (const p of byMint.values()) {
+      const mcap = Number(p.marketCap || p.fdv || 0);
+      const liq = Number(p.liquidity?.usd || 0);
+      const v1h = Number(p.volume?.h1 || 0);
+      const ageMin = p.pairCreatedAt ? (Date.now() - Number(p.pairCreatedAt)) / 60000 : 9999;
+      if (mcap < cfg.minMcap || mcap > cfg.maxMcap || liq < cfg.minLiquidity || v1h < cfg.minVolume1h || ageMin < cfg.minAgeMinutes) {
+        rejPre++; continue;
+      }
+      cands.push(p);
+    }
+    cands.sort((a, b) => Number(b.volume?.h1 || 0) - Number(a.volume?.h1 || 0));
+    const batch = cands.slice(0, 6);
+    bLog('scanner', `Найдено ${byMint.size} пар → в диапазоне ${cands.length} → разбираю топ ${batch.length}...`);
+
+    let rejKill = 0;
+    const sigMap = new Map(BSTORE.signals.map(s => [s.mint, s]));
+
+    for (const pair of batch) {
+      const sigObj = await evaluatePairBrowser(pair, cfg, geckoPoolByMint.get(pair.baseToken.address) || null, false);
+      if (sigObj.status === 'REJECTED') rejKill++;
+      sigMap.set(sigObj.mint, sigObj);
+      BSTORE.signals = [...sigMap.values()].sort((a, b) => (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1) || b.score - a.score);
+      syncBrowserStateToUI();
+      await sleep(1600);
+    }
+
+    await refreshBrowserJournalPrices(byMint);
+
+    if (byMint.size === 0) {
+      bLog('scanner', 'Внешние запросы ограничены песочницей вьювера — показан последний живой снимок с ПК', 'warn');
+      return;
+    }
+
+    BSTORE.stats = { lastRunAt: Date.now(), rejected24h: rejPre + rejKill };
+    saveBStore();
+    bLog('scanner', `Скан завершен: разобрано ${batch.length}, отсеяно ${rejPre + rejKill}, в истории: ${BSTORE.journal.length}`);
+  } catch (err) {
+    bLog('scanner', 'Ошибка Browser скана: ' + err.message, 'error');
+  } finally {
+    BSTORE.scanInProgress = false;
+    syncBrowserStateToUI();
+  }
+}
+
+async function refreshBrowserJournalPrices(existingMap = null) {
+  if (!BSTORE.journal.length) return 0;
+  const map = new Map(existingMap ? existingMap.entries() : []);
+  const missing = [...new Set(BSTORE.journal.map(j => j.mint).filter(m => m && !map.has(m)))];
+  for (let i = 0; i < missing.length; i += 30) {
+    const chunk = missing.slice(i, i + 30);
+    try {
+      const pairs = await safeFetchJson('https://api.dexscreener.com/tokens/v1/solana/' + chunk.join(','));
+      for (const p of Array.isArray(pairs) ? pairs : []) {
+        if (p?.chainId !== 'solana' || !p?.baseToken?.address) continue;
+        const m = p.baseToken.address;
+        const prev = map.get(m);
+        if (!prev || Number(p?.liquidity?.usd || 0) > Number(prev?.liquidity?.usd || 0)) map.set(m, p);
+      }
+    } catch {}
+  }
+  let upd = 0;
+  for (const j of BSTORE.journal) {
+    const p = map.get(j.mint);
+    if (!p) continue;
+    const cm = Number(p.marketCap || p.fdv || j.current_mcap || j.entry_mcap);
+    j.current_mcap = cm;
+    j.peak_mcap = Math.max(Number(j.peak_mcap || j.entry_mcap), cm);
+    j.min_mcap = Math.min(Number(j.min_mcap || j.entry_mcap), cm);
+    j.max_x = Number((j.peak_mcap / (j.entry_mcap || 1)).toFixed(2));
+    j.max_dd_pct = Number((((j.min_mcap - j.entry_mcap) / (j.entry_mcap || 1)) * 100).toFixed(1));
+    if (j.max_x >= 3) j.verdict = '3x+ HIT';
+    else if (j.max_x >= 2) j.verdict = '2x HIT';
+    else if (cm <= j.entry_mcap * 0.55) j.verdict = 'STOP';
+    upd++;
+  }
+  saveBStore();
+  return upd;
+}
+
+function computeBrowserFactorStats(entries) {
+  const defs = [
+    { label: '★ Избранное', test: e => Boolean(e.is_favorite) },
+    { label: 'Score ≥ 75', test: e => Number(e.score || 0) >= 75 },
+    { label: 'Smart Wallets ≥ 1', test: e => Number(e.smart_count || 0) >= 1 },
+    { label: 'CVD ≥ 60% (покупки)', test: e => Number(e.factors?.cvdPct || 0) >= 60 },
+    { label: 'База после -50..80%', test: e => String(e.factors?.baseStatus || '').includes('База') },
+    { label: 'Top-10 < 20%', test: e => Number(e.factors?.top10Pct ?? 99) >= 0 && Number(e.factors?.top10Pct ?? 99) < 20 },
+    { label: 'Dev: Sold (CTO)', test: e => String(e.factors?.devStatus || '').includes('Sold') }
+  ];
+  return defs.map(d => {
+    const m = entries.filter(d.test);
+    const total = m.length;
+    const h2 = m.filter(e => Number(e.max_x || 1) >= 2).length;
+    const h3 = m.filter(e => Number(e.max_x || 1) >= 3).length;
+    const xs = m.map(e => Number(e.max_x || 1)).sort((a, b) => a - b);
+    const med = xs.length ? xs[Math.floor(xs.length / 2)] : 0;
+    const avg = xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+    return {
+      label: d.label, total,
+      pct2x: total ? Math.round((h2 / total) * 100) : 0,
+      pct3x: total ? Math.round((h3 / total) * 100) : 0,
+      medianX: Number(med.toFixed(2)),
+      avgX: Number(avg.toFixed(2))
+    };
+  }).filter(x => x.total > 0).sort((a, b) => b.pct2x - a.pct2x || b.avgX - a.avgX);
+}
+
+function buildBrowserState() {
+  const favSet = new Set(BSTORE.favorites || []);
+  const sigs = BSTORE.signals.filter(s => {
+    if (!includeRejected && s.status !== 'ACTIVE') return false;
+    if (radarFilter === 'fav') return favSet.has(s.mint);
+    if (radarFilter !== 'all' && s.stream !== radarFilter) return false;
+    return true;
+  });
+  const wList = BSTORE.wallets.filter(w => walletFilter === 'all' || w.tier === walletFilter);
+  const jEntries = BSTORE.journal.map(e => ({ ...e, is_favorite: favSet.has(e.mint) ? 1 : Number(e.is_favorite || 0) }));
+  const byStream = {};
+  for (const r of jEntries) {
+    const k = r.stream_label || 'Other';
+    if (!byStream[k]) byStream[k] = { label: k, total: 0, h3: 0, h2: 0, xs: [] };
+    byStream[k].total++;
+    if (r.max_x >= 3) byStream[k].h3++;
+    if (r.max_x >= 2) byStream[k].h2++;
+    byStream[k].xs.push(r.max_x || 1);
+  }
+  const streamStats = Object.values(byStream).map(s => {
+    const srt = [...s.xs].sort((a, b) => a - b);
+    return {
+      label: s.label, total: s.total,
+      pct3x: Math.round((s.h3 / s.total) * 100),
+      pct2x: Math.round((s.h2 / s.total) * 100),
+      medianX: srt[Math.floor(srt.length / 2)] || 1
+    };
+  });
+  const totJ = jEntries.length;
+  const ov = BSTORE.walletStatsOverride;
+  return {
+    radar: { signals: sigs, scanInProgress: BSTORE.scanInProgress, stats: BSTORE.stats },
+    wallets: {
+      stats: ov && BSTORE.walletTrades.length === 0 ? ov : {
+        tokensMined: Math.max(ov?.tokensMined || 0, new Set(BSTORE.walletTrades.map(t => t.mint)).size),
+        rawWalletsSeen: Math.max(ov?.rawWalletsSeen || 0, new Set(BSTORE.walletTrades.map(t => t.wallet)).size),
+        botsBanned: Math.max(ov?.botsBanned || 0, BSTORE.bannedBots.length),
+        activeTracked: BSTORE.wallets.filter(w => ['S', 'A', 'CEX'].includes(w.tier)).length,
+        tierS: BSTORE.wallets.filter(w => w.tier === 'S').length,
+        tierA: BSTORE.wallets.filter(w => w.tier === 'A').length,
+        freshCex: BSTORE.wallets.filter(w => w.tier === 'CEX').length
+      },
+      list: wList
+    },
+    walletJobRunning: BSTORE.walletJobRunning,
+    journal: {
+      total: totJ,
+      favoritesCount: favSet.size,
+      favoriteMints: [...favSet],
+      hit3xPct: totJ ? Math.round((jEntries.filter(j => j.max_x >= 3).length / totJ) * 100) : 0,
+      hit2xPct: totJ ? Math.round((jEntries.filter(j => j.max_x >= 2).length / totJ) * 100) : 0,
+      streamStats,
+      factorStats: computeBrowserFactorStats(jEntries),
+      entries: jEntries
+    },
+    settings: BSTORE.settings,
+    logs: BSTORE.logs
+  };
+}
+
+function syncBrowserStateToUI() {
+  STATE = buildBrowserState();
+  renderAll();
+}
+
+// =========================================================================
+// SHARED UI RENDERING
+// =========================================================================
+function fmtUsd(n) {
+  n = Number(n || 0);
+  if (n >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return '$' + (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'K';
+  return '$' + n.toFixed(0);
+}
+function shortAddr(a) { return a ? a.slice(0, 5) + '...' + a.slice(-4) : ''; }
+function ago(ts) {
+  if (!ts) return '—';
+  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (s < 60) return s + 'с назад';
+  if (s < 3600) return Math.floor(s / 60) + 'м назад';
+  return Math.floor(s / 3600) + 'ч назад';
+}
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window.__tt);
+  window.__tt = setTimeout(() => el.classList.remove('show'), 2500);
+}
+function copyText(t, msg) {
+  navigator.clipboard?.writeText(t).then(() => showToast(msg || 'Скопировано')).catch(() => showToast(t));
+}
+function streamBadge(stream) {
+  if (stream === 'wallet') return 'b-wallet';
+  if (stream === 'reversal') return 'b-rev';
+  return 'b-stair';
+}
+function switchTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  ['radar', 'wallets', 'journal', 'settings'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+  });
+}
+
+let manualCheckedSignal = null;
+
+function buildSparkline(series) {
+  if (!series || series.length < 2) return '<div class="text-muted" style="padding:20px 0;text-align:center">Нет OHLCV свечей</div>';
+  const w = 360, h = 110, padX = 8, padY = 12;
+  const max = Math.max(...series), min = Math.min(...series);
+  const pts = series.map((v, i) => {
+    const x = padX + (i / (series.length - 1)) * (w - padX * 2);
+    const y = padY + (1 - (v - min) / (max - min || 1)) * (h - padY * 2 - 10);
+    return { x, y };
+  });
+  const line = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+  const area = line + ` L${pts[pts.length - 1].x.toFixed(1)},${h - 10} L${pts[0].x.toFixed(1)},${h - 10} Z`;
+  const last = pts[pts.length - 1];
+  return `
+    <svg viewBox="0 0 ${w} ${h}" width="100%" height="110" style="display:block">
+      <defs>
+        <linearGradient id="spg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#007AFF" stop-opacity="0.24" />
+          <stop offset="100%" stop-color="#007AFF" stop-opacity="0.01" />
+        </linearGradient>
+      </defs>
+      <path d="${area}" fill="url(#spg)" />
+      <path d="${line}" fill="none" stroke="#007AFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4.5" fill="#34C759" stroke="var(--card)" stroke-width="2" />
+    </svg>
+  `;
+}
+
+function renderAll() {
+  renderRadar();
+  renderWallets();
+  renderJournal();
+  renderSettingsAndLogs();
+}
+
+function isFavMint(mint) {
+  const favs = STATE?.journal?.favoriteMints || [];
+  return favs.includes(mint);
+}
+
+function escapeAttr(str) {
+  return String(str || '').replace(/['"<>\\]/g, '');
+}
+
+function renderRadar() {
+  const { signals, scanInProgress, stats } = STATE.radar;
+  const activeOnly = signals.filter(s => s.status === 'ACTIVE');
+  document.getElementById('cnt-radar').textContent = activeOnly.length;
+  document.getElementById('kpi-active').textContent = activeOnly.length;
+  document.getElementById('kpi-rejected').textContent = `отсеяно ${stats.rejected24h || 0} «трупов»`;
+
+  const avgSc = activeOnly.length ? Math.round(activeOnly.reduce((a, b) => a + b.score, 0) / activeOnly.length) : 0;
+  document.getElementById('kpi-score').textContent = avgSc ? `${avgSc}/100` : '—';
+  document.getElementById('kpi-thresh').textContent = `авто-запись в историю • ★ ${STATE.journal?.favoritesCount || 0}`;
+
+  const dot = document.getElementById('live-dot');
+  dot.classList.toggle('busy', scanInProgress || STATE.walletJobRunning);
+  const modeTxt = MODE === 'browser' ? 'Browser Live' : (STATE.settings.heliusConfigured ? 'Server • Helius' : 'Server • Keyless');
+  document.getElementById('live-status').textContent = scanInProgress
+    ? `Скан Solana... (${modeTxt})`
+    : `${modeTxt} • ${ago(stats.lastRunAt)}`;
+
+  const list = document.getElementById('signal-list');
+  if (!signals.length) {
+    list.innerHTML = `<div class="empty">${
+      radarFilter === 'fav'
+        ? 'В избранном пока пусто. Нажми ☆ на любом токене, чтобы закрепить его здесь и в истории.'
+        : scanInProgress
+          ? 'Идет сканирование пулов Solana (DexScreener + GeckoTerminal + RugCheck)... Подожди ~15 сек.'
+          : 'Пока нет активных сигналов. Нажми «Сканировать» или проверь любой мем по CA сверху.'
+    }</div>`;
+    renderInspector();
+    return;
+  }
+
+  const hasManualSel = manualCheckedSignal && manualCheckedSignal.mint === selectedMint;
+  if (!hasManualSel && (!selectedMint || !signals.some(s => s.mint === selectedMint))) selectedMint = signals[0].mint;
+
+  list.innerHTML = signals.map(s => {
+    const scoreCls = s.score >= 78 ? 'score-high' : s.score >= 60 ? 'score-mid' : 'score-low';
+    const cvdCls = s.cvd_pct >= 58 ? 'text-success' : s.cvd_pct < 45 ? 'text-danger' : 'text-warning';
+    const dexHref = s.dexUrl || `https://dexscreener.com/solana/${s.mint}`;
+    const smartWarn = (s.smart_summary || '').includes('0/');
+    const smartCls = s.reject_reason ? 'text-danger' : (s.smart_wallets_count > 0 ? (smartWarn ? 'text-warning' : 'text-success') : 'text-muted');
+    const fav = isFavMint(s.mint);
+    const symSafe = escapeAttr(s.symbol);
+    return `
+      <div class="signal-row ${s.mint === selectedMint ? 'selected' : ''} ${s.status === 'REJECTED' ? 'rejected' : ''}" data-mint="${s.mint}">
+        <div class="sig-top">
+          <div class="sig-id">
+            <span class="ticker mono">$${s.symbol}</span>
+            <span class="badge ${streamBadge(s.stream)}">${s.stream_label}</span>
+            ${s.isManualCheck ? `<span class="badge b-neutral">ПРОВЕРЕН</span>` : ''}
+            ${s.status === 'REJECTED' ? `<span class="badge b-danger">REJECTED</span>` : ''}
+            <span class="mono text-muted" style="font-size:11px">${shortAddr(s.mint)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px" onclick="event.stopPropagation()">
+            <button class="btn sm" type="button" title="${fav ? 'Убрать из избранного' : 'В избранное'}" style="${fav ? 'color:var(--warning);border-color:rgba(255,149,0,0.45);background:var(--warning-soft)' : ''}" onclick="toggleFavoriteToken('${s.mint}', '${symSafe}')">${fav ? '★' : '☆'}</button>
+            <span class="score-pill ${scoreCls}">SCORE ${s.score}</span>
+          </div>
+        </div>
+        <div class="sig-metrics">
+          <div class="m-cell"><span class="m-lbl">MCap (DD)</span><span class="m-val mono">${fmtUsd(s.mcap)} <span class="text-muted" style="font-weight:400">(-${Math.round(s.drawdown_pct)}%)</span></span></div>
+          <div class="m-cell"><span class="m-lbl">Ликва</span><span class="m-val mono">${fmtUsd(s.liquidity)}</span></div>
+          <div class="m-cell"><span class="m-lbl">CVD</span><span class="m-val mono ${cvdCls}">${s.cvd_pct}%</span></div>
+          <div class="m-cell"><span class="m-lbl">Покупатели</span><span class="m-val mono text-info">${s.unique_buyers}</span></div>
+          <div class="m-cell"><span class="m-lbl">Объем 1ч</span><span class="m-val mono">${fmtUsd(s.volume_1h)}</span></div>
+        </div>
+        <div class="sig-tags">
+          <div class="checks">
+            <span class="chk">Top10: <strong class="${s.top10_pct > 25 ? 'text-warning' : ''}">${s.top10_pct >= 0 ? s.top10_pct + '%' : '—'}</strong></span>
+            <span class="chk">Dev: <strong>${s.dev_status}</strong></span>
+            <span class="chk">База: <strong>${s.base_status}</strong></span>
+          </div>
+          <span class="mono ${smartCls}">${s.reject_reason || s.smart_summary}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:2px" onclick="event.stopPropagation()">
+          <a class="btn sm primary" href="${dexHref}" target="_blank" rel="noreferrer">DEX ↗</a>
+          <a class="btn sm" href="https://gmgn.ai/sol/token/${s.mint}" target="_blank" rel="noreferrer">GMGN ↗</a>
+          <button class="btn sm" type="button" onclick="copyText('${s.mint}', 'CA $${symSafe} скопирован')">Copy CA</button>
+          <button class="btn sm" type="button" style="${fav ? 'color:var(--warning);border-color:rgba(255,149,0,0.45);background:var(--warning-soft)' : ''}" onclick="toggleFavoriteToken('${s.mint}', '${symSafe}')">${fav ? '★ В избранном' : '☆ Избранное'}</button>
+          <button class="btn sm" type="button" onclick="openInspector('${s.mint}')">Разбор ↓</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  list.querySelectorAll('.signal-row').forEach(row => {
+    row.addEventListener('click', () => {
+      selectedMint = row.dataset.mint;
+      renderRadar();
+      renderInspector();
+    });
+  });
+
+  renderInspector();
+}
+
+function openInspector(mint) {
+  selectedMint = mint;
+  renderRadar();
+  renderInspector();
+  document.getElementById('inspector-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderInspector() {
+  let s = STATE?.radar?.signals?.find(x => x.mint === selectedMint);
+  if (!s && manualCheckedSignal && manualCheckedSignal.mint === selectedMint) {
+    s = manualCheckedSignal;
+  }
+  const panel = document.getElementById('inspector-panel');
+  if (!s) {
+    panel.innerHTML = '<div class="empty">Выбери токен из списка или вставь свой CA сверху для подробного разбора.</div>';
+    return;
+  }
+
+  const walletsInside = s.walletsInside || [];
+  const fav = isFavMint(s.mint);
+  const symSafe = escapeAttr(s.symbol);
+  const rangeNotes = s.rangeNotes || [];
+  panel.innerHTML = `
+    <div class="panel-header">
+      <div class="panel-title">
+        <span class="mono" style="font-size:16px">$${s.symbol}</span>
+        <span class="badge ${streamBadge(s.stream)}">${s.stream_label}</span>
+        ${s.isManualCheck ? `<span class="badge b-neutral">Ручная проверка</span>` : ''}
+        <span class="text-muted mono" style="font-size:11px">${s.age_hours}ч • ${s.dex_id}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm" type="button" style="${fav ? 'color:var(--warning);border-color:rgba(255,149,0,0.45);background:var(--warning-soft)' : ''}" onclick="toggleFavoriteToken('${s.mint}', '${symSafe}')">${fav ? '★ Избранное' : '☆ В избранное'}</button>
+        <button class="btn sm" onclick="copyText('${s.mint}', 'CA $${symSafe} скопирован')">Copy CA</button>
+        <a class="btn sm" href="https://x.com/search?q=${encodeURIComponent(s.mint)}&f=live" target="_blank" rel="noreferrer">X Search</a>
+        <a class="btn sm" href="https://app.bubblemaps.io/sol/token/${s.mint}" target="_blank" rel="noreferrer">Bubblemaps</a>
+        <a class="btn sm" href="https://rugcheck.xyz/tokens/${s.mint}" target="_blank" rel="noreferrer">RugCheck</a>
+        <a class="btn sm primary" href="${s.dexUrl || ('https://dexscreener.com/solana/' + s.mint)}" target="_blank" rel="noreferrer">DEX ↗</a>
+        <a class="btn sm" href="https://gmgn.ai/sol/token/${s.mint}" target="_blank" rel="noreferrer">GMGN ↗</a>
+      </div>
+    </div>
+
+    ${s.reject_reason ? `<div class="badge b-danger" style="padding:8px 12px;border-radius:10px;text-transform:none;white-space:normal">Kill-Switch: ${s.reject_reason}</div>` : ''}
+    ${rangeNotes.length ? `<div class="badge b-stair" style="padding:8px 12px;border-radius:10px;text-transform:none;white-space:normal">Вне базового фильтра: ${rangeNotes.join(' • ')}</div>` : ''}
+
+    <div class="sub-box">
+      <div class="sub-title">
+        <span>15m OHLCV Профиль (24ч)</span>
+        <span class="mono">ATH ${fmtUsd(s.ath_mcap)} → ${fmtUsd(s.mcap)} (-${s.drawdown_pct}%)</span>
+      </div>
+      ${buildSparkline(s.sparkline)}
+      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:11.5px" class="text-muted mono">
+        <span>Ликва: <strong style="color:var(--fg)">${fmtUsd(s.liquidity)}</strong></span>
+        <span>CVD: <strong style="color:var(--fg)">${s.cvd_pct}%</strong></span>
+        <span>Top-10: <strong style="color:var(--fg)">${s.top10_pct >= 0 ? s.top10_pct + '%' : '—'}</strong></span>
+        <span>Холдеры: <strong style="color:var(--fg)">${s.total_holders || '—'}</strong></span>
+        <span>Инсайдеры: <strong style="color:var(--fg)">${s.insiders_count}</strong></span>
+        <span>Wash cut: <strong style="color:var(--fg)">-${s.wash_filtered || 0}</strong></span>
+      </div>
+    </div>
+
+    <div class="sub-box">
+      <div class="sub-title">
+        <span>Разбивка Composite Score</span>
+        <span class="mono" style="color:var(--fg);font-size:13px">${s.score}/100</span>
+      </div>
+      <div class="bars">
+        ${(s.pillars || []).map(p => `
+          <div class="bar-item">
+            <div class="bar-head"><span>${p.name}</span><span class="mono" style="font-weight:600">${p.val}</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${p.val}%;background:${p.color.replace('var(--chart-3)', 'var(--purple)').replace('var(--success)', 'var(--success-fill)').replace('var(--warning)', 'var(--warning-fill)')}"></div></div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+
+    <div class="sub-box">
+      <div class="sub-title">
+        <span>Смарт-кошельки в пуле</span>
+        <span class="mono">${walletsInside.length}</span>
+      </div>
+      ${walletsInside.length ? `
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Кошелек</th><th>Тир</th><th>Покупка</th><th>Conviction</th><th>Статус</th></tr></thead>
+            <tbody>
+              ${walletsInside.map(w => `
+                <tr>
+                  <td class="mono" style="cursor:pointer" onclick="copyText('${w.address}', 'Адрес скопирован')">${w.name}</td>
+                  <td><span class="badge ${w.tier === 'Tier S' ? 'b-wallet' : w.tier === 'Fresh CEX' ? 'b-stair' : 'b-rev'}">${w.tier}</span></td>
+                  <td class="mono">${w.sol}</td>
+                  <td class="mono text-info">${w.conviction}</td>
+                  <td><span class="badge ${w.ok ? 'b-wallet' : 'b-danger'}">${w.status}</span></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      ` : '<div class="text-muted" style="font-size:11px">В последних 300 сделках пула пока нет совпадений с базой смартов. База пополняется автоматически.</div>'}
+    </div>
+  `;
+}
+
+function renderWallets() {
+  const { stats, list } = STATE.wallets;
+  document.getElementById('cnt-wallets').textContent = stats.activeTracked || 0;
+  document.getElementById('kpi-wallets').textContent = stats.activeTracked || 0;
+  document.getElementById('kpi-wallet-mode').textContent = `${stats.tierS || 0}S / ${stats.tierA || 0}A • ${stats.botsBanned || 0} ботов в бане`;
+
+  document.getElementById('helius-banner').classList.toggle('hidden', Boolean(STATE.settings.heliusConfigured));
+
+  document.getElementById('wf-tokens').textContent = stats.tokensMined || 0;
+  document.getElementById('wf-raw').textContent = stats.rawWalletsSeen || 0;
+  document.getElementById('wf-banned').textContent = stats.botsBanned || 0;
+  document.getElementById('wf-active').textContent = stats.activeTracked || 0;
+  document.getElementById('wf-breakdown').textContent = `${stats.tierS || 0} Tier-S • ${stats.tierA || 0} Tier-A • ${stats.freshCex || 0} Fresh CEX`;
+
+  const tbody = document.getElementById('wallet-tbody');
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="9" class="text-muted" style="text-align:center;padding:18px">Кошельки собираются из живых свопов во время сканирования...</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = list.map(w => `
+    <tr>
+      <td>
+        <div style="font-weight:600;cursor:pointer" onclick="copyText('${w.address}', 'Адрес скопирован')">${w.label || shortAddr(w.address)} ${w.is_manual ? '★' : ''}</div>
+        <div class="mono text-muted" style="font-size:10px">${shortAddr(w.address)} • ${w.role}</div>
+      </td>
+      <td><span class="badge ${w.tier === 'S' ? 'b-wallet' : w.tier === 'CEX' ? 'b-stair' : w.tier === 'A' ? 'b-rev' : 'b-neutral'}">${w.tier === 'CEX' ? 'Fresh CEX' : w.tier === 'WATCH' ? 'Watch' : 'Tier ' + w.tier}</span></td>
+      <td class="mono">${w.tokens_hit || 0}</td>
+      <td class="mono ${w.winrate >= 50 ? 'text-success' : ''}">${w.winrate != null ? w.winrate + '%' : '—'}</td>
+      <td class="mono">${w.median_x != null ? w.median_x + 'x' : '—'}</td>
+      <td class="mono">${w.avg_bet_sol ? w.avg_bet_sol + ' SOL' : '—'}</td>
+      <td class="mono">${fmtUsd(w.total_buy_usd)}</td>
+      <td class="mono text-muted">${w.last_token_symbol ? '$' + w.last_token_symbol : '—'}</td>
+      <td>
+        <a class="btn sm" href="https://gmgn.ai/sol/address/${w.address}" target="_blank" rel="noreferrer">GMGN</a>
+        ${MODE === 'server' && STATE.settings.heliusConfigured ? `<button class="btn sm" onclick="auditWallet('${w.address}')">Audit</button>` : ''}
+        <button class="btn sm" onclick="deleteWallet('${w.address}')">×</button>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function renderFactorBadges(e) {
+  const f = e.factors || {};
+  const chips = [];
+  if (f.drawdownPct != null) chips.push(`DD -${Math.round(f.drawdownPct)}%`);
+  if (f.cvdPct != null) chips.push(`CVD ${Math.round(f.cvdPct)}%`);
+  if (f.top10Pct != null && f.top10Pct >= 0) chips.push(`Top10 ${Number(f.top10Pct).toFixed(0)}%`);
+  if (String(f.devStatus || '').includes('Sold')) chips.push('CTO');
+  if (Number(e.smart_count || f.smartCount || 0) > 0) {
+    const hold = f.smartHolding != null ? `${f.smartHolding}/${e.smart_count || f.smartCount}` : `${e.smart_count}`;
+    chips.push(`Smarts ${hold}`);
+  }
+  if (!chips.length) return '<span class="text-muted">—</span>';
+  return `<div style="display:flex;gap:4px;flex-wrap:wrap">${chips.map(c => `<span class="chk" style="padding:1px 5px;font-size:10px">${c}</span>`).join('')}</div>`;
+}
+
+function renderJournal() {
+  const j = STATE.journal || { total: 0, hit2xPct: 0, hit3xPct: 0, streamStats: [], factorStats: [], entries: [], favoriteMints: [] };
+  document.getElementById('cnt-journal').textContent = j.total;
+  document.getElementById('kpi-hitrate').textContent = j.total ? `${j.hit2xPct}% / ${j.hit3xPct}%` : '—';
+  document.getElementById('kpi-jcount').textContent = `${j.total} в истории • ★ ${j.favoritesCount || 0}`;
+
+  const factorEl = document.getElementById('factor-bars');
+  const fStats = j.factorStats || [];
+  if (!fStats.length) {
+    factorEl.innerHTML = '<div class="empty">Все найденные радаром токены автоматически пишутся сюда вместе с факторами входа (CVD, DD, Top-10, CTO, Smart Wallets). Через несколько часов нажми «Обновить цены», чтобы увидеть, какие факторы реально дали 2x/3x.</div>';
+  } else {
+    factorEl.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">` + fStats.map(fs => `
+      <div style="display:grid;grid-template-columns:165px 1fr 165px;align-items:center;gap:8px;font-size:12px">
+        <span style="font-weight:500">${fs.label} <span class="text-muted">(${fs.total})</span></span>
+        <div style="height:10px;border-radius:999px;background:var(--muted);overflow:hidden">
+          <div style="height:100%;width:${Math.max(4, fs.pct2x)}%;background:${fs.pct2x >= 40 ? 'var(--success)' : 'var(--info)'};border-radius:999px"></div>
+        </div>
+        <span class="mono" style="text-align:right;font-size:11px"><strong>${fs.pct2x}%</strong> 2x • <strong>${fs.pct3x}%</strong> 3x • ${fs.medianX}x</span>
+      </div>
+    `).join('') + `</div>`;
+  }
+
+  const barsEl = document.getElementById('journal-bars');
+  if (!j.streamStats.length) {
+    barsEl.innerHTML = '<div class="empty">Все найденные токены записываются автоматически и трекаются на 2x/3x.</div>';
+  } else {
+    barsEl.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">` + j.streamStats.map(st => `
+      <div style="display:grid;grid-template-columns:165px 1fr 145px;align-items:center;gap:8px;font-size:12px">
+        <span style="font-weight:500">${st.label} <span class="text-muted">(${st.total})</span></span>
+        <div style="height:10px;border-radius:999px;background:var(--muted);overflow:hidden">
+          <div style="height:100%;width:${Math.max(4, st.pct3x || st.pct2x)}%;background:var(--success);border-radius:999px"></div>
+        </div>
+        <span class="mono" style="text-align:right;font-size:11px"><strong>${st.pct2x || 0}%</strong> 2x • <strong>${st.pct3x}%</strong> 3x (${st.medianX}x)</span>
+      </div>
+    `).join('') + `</div>`;
+  }
+
+  const filteredEntries = (j.entries || []).filter(e => {
+    if (journalFilter === 'fav') return Boolean(e.is_favorite) || isFavMint(e.mint);
+    if (journalFilter === '2x') return Number(e.max_x || 1) >= 2;
+    return true;
+  });
+
+  const tbody = document.getElementById('journal-tbody');
+  if (!filteredEntries.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="text-muted" style="text-align:center;padding:18px">${
+      journalFilter === 'fav'
+        ? 'В избранном пока нет токенов.'
+        : journalFilter === '2x'
+          ? 'Пока нет 2x+ хитов. Жми «Обновить цены» позже, чтобы трекать рост.'
+          : 'Пока нет записанных сигналов.'
+    }</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filteredEntries.map(e => {
+    const vCls = e.verdict.includes('3x') ? 'b-wallet' : e.verdict.includes('2x') ? 'b-rev' : e.verdict === 'STOP' ? 'b-danger' : 'b-neutral';
+    const fav = Boolean(e.is_favorite) || isFavMint(e.mint);
+    const symSafe = escapeAttr(e.symbol);
+    return `
+      <tr>
+        <td>
+          <button class="btn sm" type="button" style="padding:2px 6px;${fav ? 'color:var(--warning);border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.12)' : ''}" onclick="toggleFavoriteToken('${e.mint}', '${symSafe}')">${fav ? '★' : '☆'}</button>
+        </td>
+        <td>
+          <div class="mono" style="font-weight:700"><a href="https://dexscreener.com/solana/${e.mint}" target="_blank" rel="noreferrer" style="color:var(--info);text-decoration:none">$${e.symbol} ↗</a></div>
+          <div class="text-muted" style="font-size:10px">${e.stream_label || ''}</div>
+        </td>
+        <td class="mono">${e.score}</td>
+        <td class="mono">
+          <div>${fmtUsd(e.entry_mcap)} → <span class="text-success">${fmtUsd(e.peak_mcap)}</span></div>
+          <div class="text-muted" style="font-size:10px">сейчас ${fmtUsd(e.current_mcap)}</div>
+        </td>
+        <td class="mono ${Number(e.max_x || 1) >= 2 ? 'text-success' : ''}" style="font-weight:700">${Number(e.max_x || 1).toFixed(2)}x</td>
+        <td class="mono text-danger">${Number(e.max_dd_pct || 0).toFixed(1)}%</td>
+        <td>${renderFactorBadges(e)}</td>
+        <td><span class="badge ${vCls}">${e.verdict}</span></td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderSettingsAndLogs() {
+  if (!settingsLoaded && STATE.settings) {
+    const s = STATE.settings;
+    ['minMcap', 'maxMcap', 'minLiquidity', 'minAgeMinutes', 'minVolume1h', 'maxTop10Pct', 'reversalMinPeakMcap', 'reversalMinDrawdown', 'alertScoreThreshold'].forEach(k => {
+      const el = document.getElementById('s-' + k);
+      if (el) el.value = s[k];
+    });
+    document.getElementById('s-heliusApiKey').value = s.heliusApiKey || '';
+    settingsLoaded = true;
+  }
+
+  const box = document.getElementById('log-box');
+  box.innerHTML = (STATE.logs || []).map(l => {
+    const t = new Date(l.ts).toLocaleTimeString('ru-RU');
+    const c = l.level === 'error' ? 'var(--danger)' : l.level === 'warn' ? 'var(--warning)' : 'var(--fg-muted)';
+    return `<div><span style="color:var(--fg-muted)">[${t}]</span> <span style="color:var(--info)">[${l.module}]</span> <span style="color:${c}">${l.message}</span></div>`;
+  }).join('');
+}
+
+// =========================================================================
+// TRANSPORT LAYER (Server vs Direct Browser)
+// =========================================================================
+async function fetchState() {
+  if (MODE === 'browser') {
+    syncBrowserStateToUI();
+    return;
+  }
+  const qs = new URLSearchParams({ filter: radarFilter, rejected: includeRejected ? '1' : '0', tier: walletFilter });
+  try {
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+      throw new Error('Non-HTTP origin');
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1600);
+    const res = await fetch('/api/state?' + qs.toString(), { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    STATE = await res.json();
+    MODE = 'server';
+    renderAll();
+  } catch {
+    if (MODE === 'detecting') {
+      MODE = 'browser';
+      bLog('system', BSTORE.signals.length
+        ? 'Загружен свежий снимок сканера; пробую живое обновление через API...'
+        : 'Локальный сервер не обнаружен — включен Direct Browser Mode');
+      syncBrowserStateToUI();
+      runBrowserScan();
+    }
+  }
+}
+
+async function toggleFavoriteToken(mint, symbol) {
+  if (!mint) return;
+  if (MODE === 'browser') {
+    const set = new Set(BSTORE.favorites || []);
+    let added = false;
+    if (set.has(mint)) {
+      set.delete(mint);
+    } else {
+      set.add(mint);
+      added = true;
+    }
+    BSTORE.favorites = [...set];
+
+    // Ensure favorited token is in history with entry factors
+    const existingJ = BSTORE.journal.find(j => j.mint === mint);
+    if (existingJ) {
+      existingJ.is_favorite = added ? 1 : 0;
+    } else if (added) {
+      const sig = BSTORE.signals.find(s => s.mint === mint);
+      if (sig) {
+        BSTORE.journal.unshift({
+          mint: sig.mint,
+          symbol: sig.symbol || symbol || shortAddr(mint),
+          stream_label: sig.stream_label || 'Manual',
+          score: sig.score || 0,
+          entry_mcap: sig.mcap || 0,
+          current_mcap: sig.mcap || 0,
+          peak_mcap: sig.mcap || 0,
+          min_mcap: sig.mcap || 0,
+          max_x: 1,
+          max_dd_pct: 0,
+          smart_count: sig.smart_wallets_count || 0,
+          verdict: 'TRACKING',
+          is_favorite: 1,
+          factors: {
+            drawdownPct: sig.drawdown_pct,
+            cvdPct: sig.cvd_pct,
+            top10Pct: sig.top10_pct,
+            devStatus: sig.dev_status,
+            baseStatus: sig.base_status,
+            smartCount: sig.smart_wallets_count || 0,
+            smartHolding: (sig.walletsInside || []).filter(w => w.ok).length,
+            uniqueBuyers: sig.unique_buyers,
+            volume1h: sig.volume_1h,
+            liquidity: sig.liquidity
+          },
+          created_at: Date.now()
+        });
+      }
+    }
+    saveBStore();
+    showToast(added ? `★ $${symbol || shortAddr(mint)} добавлен в избранное` : `$${symbol || shortAddr(mint)} убран из избранного`);
+    return syncBrowserStateToUI();
+  }
+
+  try {
+    const res = await fetch('/api/favorites/toggle', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mint, symbol })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(data.error || 'Ошибка избранного');
+    showToast(data.isFavorite ? `★ $${symbol || shortAddr(mint)} добавлен в избранное` : `$${symbol || shortAddr(mint)} убран из избранного`);
+    fetchState();
+  } catch {
+    showToast('Не удалось обновить избранное');
+  }
+}
+
+async function auditWallet(address) {
+  if (MODE !== 'server') return showToast('Helius аудит доступен при запуске через npm start');
+  showToast('Запуск Helius аудита...');
+  const res = await fetch('/api/wallets/audit/' + encodeURIComponent(address), { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.error || 'Ошибка аудита');
+  showToast('Аудит завершен');
+  fetchState();
+}
+
+async function deleteWallet(address) {
+  if (MODE === 'browser') {
+    BSTORE.wallets = BSTORE.wallets.filter(w => w.address !== address);
+    saveBStore();
+    showToast('Кошелек удален');
+    return syncBrowserStateToUI();
+  }
+  await fetch('/api/wallets/' + encodeURIComponent(address), { method: 'DELETE' });
+  showToast('Кошелек удален');
+  fetchState();
+}
+
+// Event Listeners
+document.querySelectorAll('.tab-btn').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+
+document.querySelectorAll('#radar-filters .pill-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#radar-filters .pill-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    radarFilter = btn.dataset.filter;
+    fetchState();
+  });
+});
+
+document.getElementById('chk-show-rejected').addEventListener('change', (e) => {
+  includeRejected = e.target.checked;
+  fetchState();
+});
+
+document.querySelectorAll('#wallet-filters .pill-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#wallet-filters .pill-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    walletFilter = btn.dataset.wfilter;
+    fetchState();
+  });
+});
+
+document.querySelectorAll('#journal-filters .pill-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#journal-filters .pill-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    journalFilter = btn.dataset.jfilter;
+    renderJournal();
+  });
+});
+
+document.getElementById('btn-refresh-journal').addEventListener('click', async () => {
+  showToast('Обновляю цены по всей истории...');
+  if (MODE === 'browser') {
+    const upd = await refreshBrowserJournalPrices();
+    syncBrowserStateToUI();
+    return showToast(`Обновлено токенов в истории: ${upd}`);
+  }
+  const res = await fetch('/api/journal/refresh', { method: 'POST' });
+  if (res.ok) {
+    await fetchState();
+    showToast('Цены истории обновлены');
+  } else {
+    showToast('Не удалось обновить историю');
+  }
+});
+
+document.getElementById('btn-export-journal').addEventListener('click', () => {
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    factorStats: STATE?.journal?.factorStats || [],
+    streamStats: STATE?.journal?.streamStats || [],
+    favorites: STATE?.journal?.favoriteMints || [],
+    entries: STATE?.journal?.entries || []
+  };
+  const text = JSON.stringify(payload, null, 2);
+  try {
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `solana-radar-history-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('История выгружена в JSON');
+  } catch {
+    copyText(text, 'JSON истории скопирован в буфер');
+  }
+});
+
+document.getElementById('btn-scan-now').addEventListener('click', async () => {
+  if (MODE === 'browser') {
+    showToast('Запущен живой скан Solana...');
+    return runBrowserScan();
+  }
+  await fetch('/api/scan', { method: 'POST' });
+  showToast('Сканирование запущено...');
+  setTimeout(fetchState, 1200);
+});
+
+document.getElementById('btn-discover-wallets').addEventListener('click', async () => {
+  if (MODE === 'browser') {
+    showToast('Обновляю базу кошельков из живых пулов...');
+    return runBrowserScan();
+  }
+  await fetch('/api/wallets/discover', { method: 'POST' });
+  showToast('Поиск смарт-кошельков запущен...');
+  setTimeout(fetchState, 1500);
+});
+
+document.getElementById('add-wallet-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    address: document.getElementById('in-w-addr').value.trim(),
+    label: document.getElementById('in-w-label').value.trim(),
+    tier: document.getElementById('in-w-tier').value
+  };
+  if (payload.address.length < 32) return showToast('Некорректный Solana адрес');
+
+  if (MODE === 'browser') {
+    BSTORE.wallets = BSTORE.wallets.filter(w => w.address !== payload.address);
+    BSTORE.wallets.unshift({
+      address: payload.address,
+      label: payload.label || 'Custom ' + shortAddr(payload.address),
+      role: 'Manual Smart', tier: payload.tier, source: 'manual',
+      is_manual: 1, tokens_hit: 0, total_buy_usd: 0, last_seen_at: Date.now()
+    });
+    saveBStore();
+    document.getElementById('in-w-addr').value = '';
+    document.getElementById('in-w-label').value = '';
+    showToast('Кошелек добавлен');
+    return syncBrowserStateToUI();
+  }
+
+  const res = await fetch('/api/wallets/add', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.error || 'Ошибка');
+  document.getElementById('in-w-addr').value = '';
+  document.getElementById('in-w-label').value = '';
+  showToast('Кошелек добавлен в трекинг');
+  fetchState();
+});
+
+document.getElementById('settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    minMcap: Number(document.getElementById('s-minMcap').value),
+    maxMcap: Number(document.getElementById('s-maxMcap').value),
+    minLiquidity: Number(document.getElementById('s-minLiquidity').value),
+    minAgeMinutes: Number(document.getElementById('s-minAgeMinutes').value),
+    minVolume1h: Number(document.getElementById('s-minVolume1h').value),
+    maxTop10Pct: Number(document.getElementById('s-maxTop10Pct').value),
+    reversalMinPeakMcap: Number(document.getElementById('s-reversalMinPeakMcap').value),
+    reversalMinDrawdown: Number(document.getElementById('s-reversalMinDrawdown').value),
+    alertScoreThreshold: Number(document.getElementById('s-alertScoreThreshold').value),
+    heliusApiKey: document.getElementById('s-heliusApiKey').value.trim()
+  };
+
+  if (MODE === 'browser') {
+    BSTORE.settings = { ...BSTORE.settings, ...payload, heliusConfigured: Boolean(payload.heliusApiKey) };
+    saveBStore();
+    settingsLoaded = false;
+    showToast('Настройки сохранены (Browser Mode)');
+    return syncBrowserStateToUI();
+  }
+
+  const res = await fetch('/api/settings', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
+  });
+  if (res.ok) {
+    settingsLoaded = false;
+    showToast('Настройки сохранены');
+    fetchState();
+  }
+});
+
+// Theme Toggle (Apple Light by default)
+const THEME_KEY = 'solana_radar_theme_v1';
+function applyTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', t === 'dark' ? '#000000' : '#F2F2F7');
+  const btn = document.getElementById('btn-theme-toggle');
+  if (btn) btn.textContent = t === 'dark' ? '☀️' : '🌙';
+  try { localStorage.setItem(THEME_KEY, t); } catch {}
+}
+applyTheme((() => { try { return localStorage.getItem(THEME_KEY) || 'light'; } catch { return 'light'; } })());
+
+document.getElementById('btn-theme-toggle').addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme') || 'light';
+  applyTheme(cur === 'dark' ? 'light' : 'dark');
+});
+
+// Manual Token CA Check Form
+document.getElementById('check-ca-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('in-check-ca');
+  const btn = document.getElementById('btn-check-ca');
+  const raw = input.value.trim();
+  if (!raw) return showToast('Вставь CA токена или ссылку DexScreener/GMGN');
+
+  btn.disabled = true;
+  const origTxt = btn.textContent;
+  btn.textContent = 'Проверяю...';
+  showToast('Загружаю свечи, сделки и RugCheck...');
+
+  try {
+    let checked = null;
+    if (MODE === 'server') {
+      const res = await fetch('/api/check', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: raw })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Ошибка проверки токена');
+      checked = { ...data.signal, isManualCheck: true };
+      manualCheckedSignal = checked;
+      selectedMint = checked.mint;
+      await fetchState();
+    } else {
+      checked = await checkBrowserTokenByCA(raw);
+      manualCheckedSignal = checked;
+      selectedMint = checked.mint;
+      syncBrowserStateToUI();
+    }
+
+    input.value = '';
+    showToast(`$${checked.symbol}: Score ${checked.score}/100 • ${checked.base_status}`);
+    document.getElementById('inspector-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (err) {
+    showToast(err.message || 'Не удалось проверить CA');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origTxt;
+  }
+});
+
+if (window.__EMBEDDED_SNAPSHOT__) {
+  syncBrowserStateToUI();
+}
+fetchState();
+setInterval(() => { if (MODE === 'server') fetchState(); }, 10000);
+</script>
+</body>
+</html>

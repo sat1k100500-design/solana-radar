@@ -1,0 +1,696 @@
+const { db, getSettings, addLog } = require('./db');
+const { BLACKLIST_MINTS, KNOWN_CEX_WALLETS } = require('./config');
+const {
+  getGeckoSolanaPools,
+  getGeckoPoolTrades,
+  getDexTokensBatch,
+  getHeliusWalletSwaps,
+  getHeliusWalletFunding
+} = require('./providers');
+
+const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+const SOL_APPROX_USD = 180; // Fallback SOL/USD for estimating SOL bet when only USD is available
+
+/**
+ * Filter MEV/Wash trades from a pool's recent trades list.
+ * Any wallet doing both buy & sell within <= 5 blocks, or > 25 swaps in a single 300-trade window, is treated as bot/wash.
+ */
+function analyzePoolTrades(rawTrades) {
+  const byWallet = new Map();
+  for (const t of rawTrades) {
+    if (!byWallet.has(t.wallet)) byWallet.set(t.wallet, []);
+    byWallet.get(t.wallet).push(t);
+  }
+
+  const washWallets = new Set();
+  const hftWallets = new Set();
+
+  for (const [wallet, list] of byWallet.entries()) {
+    if (list.length >= 25) {
+      hftWallets.add(wallet);
+      washWallets.add(wallet);
+      continue;
+    }
+    const buys = list.filter((x) => x.kind === 'buy');
+    const sells = list.filter((x) => x.kind === 'sell');
+    if (buys.length && sells.length) {
+      let isWash = false;
+      for (const b of buys) {
+        for (const s of sells) {
+          if (Math.abs(b.blockNumber - s.blockNumber) <= 5) {
+            isWash = true;
+            break;
+          }
+        }
+        if (isWash) break;
+      }
+      if (isWash) washWallets.add(wallet);
+    }
+  }
+
+  let washFilteredCount = 0;
+  const organicTrades = [];
+
+  for (const t of rawTrades) {
+    if (washWallets.has(t.wallet) || t.volumeUsd < 15) {
+      washFilteredCount++;
+      continue;
+    }
+    organicTrades.push(t);
+  }
+
+  let buyVolUsd = 0;
+  let sellVolUsd = 0;
+  const uniqueBuyers = new Set();
+  const uniqueSellers = new Set();
+  let buyCount = 0;
+
+  for (const t of organicTrades) {
+    if (t.kind === 'buy') {
+      buyVolUsd += t.volumeUsd;
+      uniqueBuyers.add(t.wallet);
+      buyCount++;
+    } else {
+      sellVolUsd += t.volumeUsd;
+      uniqueSellers.add(t.wallet);
+    }
+  }
+
+  const totalOrgVol = buyVolUsd + sellVolUsd;
+  const cvdPct = totalOrgVol > 0 ? (buyVolUsd / totalOrgVol) * 100 : 50;
+  const avgBuyUsd = buyCount > 0 ? buyVolUsd / buyCount : 0;
+
+  return {
+    organicTrades,
+    washWallets,
+    hftWallets,
+    washFilteredCount,
+    buyVolUsd,
+    sellVolUsd,
+    cvdPct: Number(cvdPct.toFixed(1)),
+    uniqueBuyers: uniqueBuyers.size,
+    uniqueSellers: uniqueSellers.size,
+    avgBuyUsd: Number(avgBuyUsd.toFixed(1))
+  };
+}
+
+/**
+ * Persist organic trades (>= $75) into wallet_trades so our local SQLite DB builds a cross-token wallet graph
+ * even when no Helius API key is configured.
+ */
+function recordOrganicTrades(tokenMeta, analyzed) {
+  const { mint, symbol, poolAddress, mcap } = tokenMeta;
+  const insertTrade = db.prepare(`
+    INSERT OR IGNORE INTO wallet_trades
+    (wallet, mint, symbol, pool_address, kind, usd_value, sol_value, price_usd, mcap_at_trade, block_number, tx_hash, ts)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const banBot = db.prepare(`
+    INSERT INTO wallets (address, label, role, tier, source, is_banned, ban_reason, created_at, last_seen_at)
+    VALUES (?, ?, 'Bot/MEV', 'BANNED', 'auto', 1, ?, ?, ?)
+    ON CONFLICT(address) DO UPDATE SET
+      is_banned = CASE WHEN wallets.is_manual = 1 THEN wallets.is_banned ELSE 1 END,
+      tier = CASE WHEN wallets.is_manual = 1 THEN wallets.tier ELSE 'BANNED' END,
+      ban_reason = CASE WHEN wallets.is_manual = 1 THEN wallets.ban_reason ELSE excluded.ban_reason END
+  `);
+
+  const now = Date.now();
+  for (const botAddr of analyzed.hftWallets) {
+    banBot.run(botAddr, `Bot ${botAddr.slice(0, 4)}..${botAddr.slice(-4)}`, 'HFT/Volume bot (>=25 swaps/window)', now, now);
+  }
+
+  let saved = 0;
+  for (const t of analyzed.organicTrades) {
+    if (t.volumeUsd < 75) continue;
+    const solEst = Number((t.volumeUsd / SOL_APPROX_USD).toFixed(3));
+    const res = insertTrade.run(
+      t.wallet,
+      mint,
+      symbol || '',
+      poolAddress || '',
+      t.kind,
+      Number(t.volumeUsd.toFixed(2)),
+      solEst,
+      t.priceUsd || 0,
+      mcap || 0,
+      t.blockNumber || 0,
+      t.txHash || `${t.wallet}:${t.blockNumber}:${t.kind}:${Math.round(t.volumeUsd)}`,
+      t.ts || now
+    );
+    if (res.changes > 0) saved++;
+  }
+  return saved;
+}
+
+/**
+ * Rebuild wallet scores & tiers from accumulated cross-token trades (keyless discovery)
+ * while preserving Helius-audited stats and manual wallets.
+ */
+function recalculateKeylessWallets() {
+  const cutoff = Date.now() - 14 * 24 * 3600 * 1000;
+  const rows = db.prepare(`
+    SELECT
+      wt.wallet,
+      COUNT(DISTINCT wt.mint) AS tokens_hit,
+      SUM(CASE WHEN wt.kind = 'buy' THEN wt.usd_value ELSE 0 END) AS total_buy_usd,
+      SUM(CASE WHEN wt.kind = 'sell' THEN wt.usd_value ELSE 0 END) AS total_sell_usd,
+      SUM(CASE WHEN wt.kind = 'buy' THEN 1 ELSE 0 END) AS buy_cnt,
+      SUM(CASE WHEN wt.kind = 'sell' THEN 1 ELSE 0 END) AS sell_cnt,
+      AVG(CASE WHEN wt.kind = 'buy' THEN wt.usd_value END) AS avg_buy_usd,
+      MAX(wt.ts) AS last_ts,
+      (SELECT symbol FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_sym,
+      (SELECT mint FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_mint
+    FROM wallet_trades wt
+    WHERE wt.ts >= ?
+    GROUP BY wt.wallet
+    HAVING buy_cnt >= 1 AND total_buy_usd >= 250
+    ORDER BY tokens_hit DESC, total_buy_usd DESC
+    LIMIT 350
+  `).all(cutoff);
+
+  const upsert = db.prepare(`
+    INSERT INTO wallets (
+      address, label, role, tier, source, avg_bet_sol, tokens_hit,
+      total_buy_usd, total_sell_usd, score, last_token_symbol, last_token_mint, last_seen_at, created_at
+    ) VALUES (?, ?, ?, ?, 'gecko', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(address) DO UPDATE SET
+      tokens_hit = excluded.tokens_hit,
+      total_buy_usd = excluded.total_buy_usd,
+      total_sell_usd = excluded.total_sell_usd,
+      last_token_symbol = COALESCE(excluded.last_token_symbol, wallets.last_token_symbol),
+      last_token_mint = COALESCE(excluded.last_token_mint, wallets.last_token_mint),
+      last_seen_at = MAX(COALESCE(wallets.last_seen_at, 0), excluded.last_seen_at),
+      avg_bet_sol = CASE WHEN wallets.audited_at IS NULL THEN excluded.avg_bet_sol ELSE wallets.avg_bet_sol END,
+      score = CASE WHEN wallets.audited_at IS NULL THEN excluded.score ELSE wallets.score END,
+      tier = CASE
+        WHEN wallets.is_manual = 1 OR wallets.is_banned = 1 OR wallets.audited_at IS NOT NULL THEN wallets.tier
+        ELSE excluded.tier
+      END,
+      role = CASE
+        WHEN wallets.is_manual = 1 OR wallets.is_banned = 1 OR wallets.audited_at IS NOT NULL THEN wallets.role
+        ELSE excluded.role
+      END
+  `);
+
+  const now = Date.now();
+  let promoted = 0;
+
+  for (const r of rows) {
+    const avgBuy = Number(r.avg_buy_usd || 0);
+    const avgBetSol = Number((avgBuy / SOL_APPROX_USD).toFixed(2));
+    const tokensHit = Number(r.tokens_hit || 0);
+    const totalBuy = Number(r.total_buy_usd || 0);
+    const totalSell = Number(r.total_sell_usd || 0);
+
+    // Heuristic keyless score based on multi-token mid-cap overlap & conviction size
+    const multiTokenScore = Math.min(50, tokensHit * 18);
+    const sizeScore = Math.min(30, Math.log10(Math.max(100, avgBuy)) * 10);
+    const holdBias = totalBuy > totalSell ? 15 : 8;
+    const score = Math.min(99, Math.round(multiTokenScore + sizeScore + holdBias));
+
+    let tier = 'WATCH';
+    let role = 'Mid-Cap Buyer';
+    if (tokensHit >= 3 && avgBuy >= 250) {
+      tier = 'S';
+      role = 'Dip Buyer';
+      promoted++;
+    } else if (tokensHit >= 2 && avgBuy >= 150) {
+      tier = 'A';
+      role = 'Accumulator';
+      promoted++;
+    } else if (avgBuy >= 1200) {
+      tier = 'A';
+      role = 'Whale Buyer';
+      promoted++;
+    }
+
+    const short = `${r.wallet.slice(0, 4)}..${r.wallet.slice(-4)}`;
+    upsert.run(
+      r.wallet,
+      `Trader ${short}`,
+      role,
+      tier,
+      avgBetSol,
+      tokensHit,
+      Number(totalBuy.toFixed(1)),
+      Number(totalSell.toFixed(1)),
+      score,
+      r.last_sym || '',
+      r.last_mint || '',
+      r.last_ts || now,
+      now
+    );
+  }
+  return { candidatesEvaluated: rows.length, promoted };
+}
+
+/**
+ * Deep Helius Enhanced Transactions audit for a single wallet (Zero-Sniper, transfer-safe PnL).
+ */
+async function auditWalletWithHelius(address, apiKey) {
+  const swaps = await getHeliusWalletSwaps(address, apiKey, 80);
+  if (!swaps.length) return null;
+
+  // Group SOL flows per non-SOL token mint
+  const byMint = new Map();
+  let minTs = Infinity;
+  let maxTs = 0;
+
+  for (const tx of swaps) {
+    const ts = Number(tx.timestamp || 0) * 1000;
+    if (!ts) continue;
+    if (ts < minTs) minTs = ts;
+    if (ts > maxTs) maxTs = ts;
+
+    // Net SOL delta for this wallet (native + WSOL)
+    let solDelta = 0;
+    for (const nt of tx.nativeTransfers || []) {
+      const amt = Number(nt.amount || 0) / 1e9;
+      if (nt.fromUserAccount === address) solDelta -= amt;
+      if (nt.toUserAccount === address) solDelta += amt;
+    }
+
+    const tokenDeltas = new Map();
+    for (const tt of tx.tokenTransfers || []) {
+      const amt = Number(tt.tokenAmount || 0);
+      if (!tt.mint || amt <= 0) continue;
+      if (tt.mint === WSOL_MINT) {
+        if (tt.fromUserAccount === address) solDelta -= amt;
+        if (tt.toUserAccount === address) solDelta += amt;
+        continue;
+      }
+      if (BLACKLIST_MINTS.has(tt.mint)) continue;
+      let d = tokenDeltas.get(tt.mint) || 0;
+      if (tt.toUserAccount === address) d += amt;
+      if (tt.fromUserAccount === address) d -= amt;
+      tokenDeltas.set(tt.mint, d);
+    }
+
+    // Pick primary traded meme token in this swap
+    let primaryMint = null;
+    let primaryDelta = 0;
+    for (const [m, d] of tokenDeltas.entries()) {
+      if (Math.abs(d) > Math.abs(primaryDelta)) {
+        primaryMint = m;
+        primaryDelta = d;
+      }
+    }
+    if (!primaryMint || Math.abs(solDelta) < 0.05) continue;
+
+    if (!byMint.has(primaryMint)) {
+      byMint.set(primaryMint, { solIn: 0, solOut: 0, firstBuyTs: Infinity, firstSellTs: 0, buys: 0, sells: 0 });
+    }
+    const st = byMint.get(primaryMint);
+    if (primaryDelta > 0 && solDelta < 0) {
+      st.solIn += Math.abs(solDelta);
+      st.buys++;
+      if (ts < st.firstBuyTs) st.firstBuyTs = ts;
+    } else if (primaryDelta < 0 && solDelta > 0) {
+      st.solOut += solDelta;
+      st.sells++;
+      if (st.firstSellTs === 0 || ts < st.firstSellTs) st.firstSellTs = ts;
+    }
+  }
+
+  const closedRois = [];
+  const winMultipliers = [];
+  const holdMins = [];
+  const buySizes = [];
+  let realizedPnlSol = 0;
+
+  for (const [, st] of byMint.entries()) {
+    // Transfer-safe guard: ignore tokens sold with zero recorded SOL buy (received via transfer/airdrop)
+    if (st.solIn < 0.1) continue;
+    buySizes.push(st.solIn / Math.max(1, st.buys));
+
+    if (st.solOut > 0) {
+      const mult = st.solOut / st.solIn;
+      closedRois.push(mult);
+      realizedPnlSol += (st.solOut - st.solIn);
+      if (mult >= 1.15) winMultipliers.push(mult);
+      if (st.firstBuyTs < Infinity && st.firstSellTs > st.firstBuyTs) {
+        holdMins.push((st.firstSellTs - st.firstBuyTs) / 60000);
+      }
+    }
+  }
+
+  const spanDays = Math.max(1, (maxTs - minTs) / (24 * 3600 * 1000));
+  const tradesPerDay = Number((swaps.length / spanDays).toFixed(1));
+  const avgHoldMin = holdMins.length
+    ? Number((holdMins.reduce((a, b) => a + b, 0) / holdMins.length).toFixed(1))
+    : 0;
+  const avgBetSol = buySizes.length
+    ? Number((buySizes.reduce((a, b) => a + b, 0) / buySizes.length).toFixed(2))
+    : 0;
+  const winrate = closedRois.length
+    ? Number(((winMultipliers.length / closedRois.length) * 100).toFixed(1))
+    : 0;
+
+  const sortedWins = [...winMultipliers].sort((a, b) => a - b);
+  const medianX = sortedWins.length
+    ? Number(sortedWins[Math.floor(sortedWins.length / 2)].toFixed(2))
+    : 1.0;
+
+  // Check CEX funding for Fresh CEX tag
+  let cexName = null;
+  try {
+    const transfers = await getHeliusWalletFunding(address, apiKey);
+    if (Array.isArray(transfers) && transfers.length <= 10) {
+      for (const tx of transfers) {
+        for (const nt of tx.nativeTransfers || []) {
+          if (nt.toUserAccount === address && KNOWN_CEX_WALLETS[nt.fromUserAccount]) {
+            cexName = KNOWN_CEX_WALLETS[nt.fromUserAccount];
+            break;
+          }
+        }
+        if (cexName) break;
+      }
+    }
+  } catch {
+    // optional
+  }
+
+  // Zero-Sniper / Zero-Bot classification
+  let tier = 'WATCH';
+  let role = 'Mid-Cap Trader';
+  let isBanned = 0;
+  let banReason = null;
+
+  if (tradesPerDay > 28) {
+    tier = 'BANNED';
+    role = 'Spam Bot';
+    isBanned = 1;
+    banReason = `Too many swaps/day (${tradesPerDay})`;
+  } else if (holdMins.length >= 3 && avgHoldMin < 12) {
+    tier = 'BANNED';
+    role = 'Sniper/Scalp Bot';
+    isBanned = 1;
+    banReason = `Avg hold too short (${avgHoldMin}m)`;
+  } else if (cexName && swaps.length <= 8 && avgBetSol >= 5) {
+    tier = 'CEX';
+    role = `Fresh ${cexName}`;
+  } else if (closedRois.length >= 4 && winrate >= 52 && medianX >= 2.0 && avgBetSol >= 1.2) {
+    tier = 'S';
+    role = 'Dip Buyer';
+  } else if (closedRois.length >= 3 && winrate >= 44 && medianX >= 1.5 && avgBetSol >= 0.8) {
+    tier = 'A';
+    role = 'Accumulator';
+  }
+
+  const score = isBanned
+    ? 0
+    : Math.min(100, Math.round(winrate * 0.65 + Math.min(35, medianX * 11)));
+
+  db.prepare(`
+    UPDATE wallets SET
+      role = CASE WHEN is_manual = 1 THEN role ELSE ? END,
+      tier = CASE WHEN is_manual = 1 THEN tier ELSE ? END,
+      source = 'helius',
+      winrate = ?,
+      median_x = ?,
+      avg_hold_min = ?,
+      avg_bet_sol = ?,
+      trades_per_day = ?,
+      pnl_sol = ?,
+      score = ?,
+      is_banned = CASE WHEN is_manual = 1 THEN 0 ELSE ? END,
+      ban_reason = CASE WHEN is_manual = 1 THEN NULL ELSE ? END,
+      audited_at = ?
+    WHERE address = ?
+  `).run(
+    role,
+    tier,
+    winrate,
+    medianX,
+    avgHoldMin,
+    avgBetSol,
+    tradesPerDay,
+    Number(realizedPnlSol.toFixed(2)),
+    score,
+    isBanned,
+    banReason,
+    Date.now(),
+    address
+  );
+
+  return { address, tier, role, winrate, medianX, avgHoldMin, avgBetSol, tradesPerDay, pnlSol: realizedPnlSol };
+}
+
+/**
+ * Full wallet discovery pass:
+ * 1) Mines recent trades from trending/mid-cap runner pools on GeckoTerminal (works keyless!)
+ * 2) Recalculates cross-token keyless wallet tiers
+ * 3) If Helius key is configured, deep-audits top unaudited candidate wallets via Helius Enhanced SWAP API
+ */
+async function runWalletDiscovery() {
+  const settings = getSettings();
+  addLog('wallets', 'Запуск цикла поиска смарт-кошельков...');
+
+  const pools = await getGeckoSolanaPools();
+  const dexMap = await getDexTokensBatch(pools.map((p) => p.mint));
+
+  // Focus on pools that actually showed real mid-cap strength ($100K–$3M MCap, positive momentum)
+  const targetPools = [];
+  for (const p of pools) {
+    const pair = dexMap.get(p.mint);
+    const mcap = Number(pair?.marketCap || pair?.fdv || p.fdvUsd || 0);
+    const liq = Number(pair?.liquidity?.usd || p.reserveUsd || 0);
+    const ch1h = Number(pair?.priceChange?.h1 || 0);
+    const ch6h = Number(pair?.priceChange?.h6 || 0);
+    if (mcap >= 80000 && mcap <= 5000000 && liq >= 25000 && (ch1h >= 5 || ch6h >= 15)) {
+      targetPools.push({
+        mint: p.mint,
+        poolAddress: pair?.pairAddress || p.poolAddress,
+        symbol: pair?.baseToken?.symbol || p.name.split('/')[0]?.trim() || 'TOKEN',
+        mcap
+      });
+    }
+  }
+
+  let tradesSaved = 0;
+  const inspected = targetPools.slice(0, 6); // Keep well within GeckoTerminal rate limits
+  for (const tp of inspected) {
+    const rawTrades = await getGeckoPoolTrades(tp.poolAddress, 50);
+    if (!rawTrades.length) continue;
+    const analyzed = analyzePoolTrades(rawTrades);
+    tradesSaved += recordOrganicTrades(tp, analyzed);
+  }
+
+  const keylessRes = recalculateKeylessWallets();
+
+  // If Helius key is configured, deep-audit up to 6 top unaudited wallets per run
+  let heliusAudited = 0;
+  if (settings.heliusApiKey) {
+    const staleCutoff = Date.now() - 24 * 3600 * 1000;
+    const toAudit = db.prepare(`
+      SELECT address FROM wallets
+      WHERE is_banned = 0 AND (audited_at IS NULL OR audited_at < ?)
+      ORDER BY is_manual DESC, tokens_hit DESC, total_buy_usd DESC
+      LIMIT 6
+    `).all(staleCutoff);
+
+    for (const row of toAudit) {
+      try {
+        await auditWalletWithHelius(row.address, settings.heliusApiKey);
+        heliusAudited++;
+      } catch (err) {
+        addLog('wallets', `Ошибка Helius аудита ${row.address.slice(0, 6)}: ${err.message}`, 'warn');
+      }
+    }
+  }
+
+  const msg = `Поиск кошельков завершен: ${inspected.length} пулов, +${tradesSaved} свопов, кандидатов ${keylessRes.candidatesEvaluated}, в Tier S/A: ${keylessRes.promoted}` +
+    (heliusAudited ? `, Helius аудит: ${heliusAudited}` : ' (без Helius ключа — работает keyless-майнинг)');
+  addLog('wallets', msg);
+  return { poolsInspected: inspected.length, tradesSaved, ...keylessRes, heliusAudited };
+}
+
+/**
+ * Check which tracked smart wallets are active inside a token's current pool trades,
+ * including live Holding/TP status and Conviction multiple.
+ */
+function getTokenSmartActivity(mint, organicTrades) {
+  // Only count wallets verified across 2+ tokens, manually added, or Helius-audited (no single-token circular bias!)
+  const activeWallets = db.prepare(`
+    SELECT address, label, role, tier, avg_bet_sol, winrate, median_x, is_manual, tokens_hit, audited_at
+    FROM wallets
+    WHERE is_banned = 0 AND tier IN ('S', 'A', 'CEX')
+      AND (is_manual = 1 OR audited_at IS NOT NULL OR tokens_hit >= 2)
+  `).all();
+
+  const walletMap = new Map(activeWallets.map((w) => [w.address, w]));
+  const flows = new Map();
+
+  for (const t of organicTrades) {
+    const info = walletMap.get(t.wallet);
+    if (!info) continue;
+    if (!flows.has(t.wallet)) {
+      flows.set(t.wallet, { info, buyUsd: 0, sellUsd: 0, lastTs: 0, entryPrice: t.priceUsd });
+    }
+    const f = flows.get(t.wallet);
+    if (t.kind === 'buy') {
+      f.buyUsd += t.volumeUsd;
+      if (t.priceUsd) f.entryPrice = t.priceUsd;
+    } else {
+      f.sellUsd += t.volumeUsd;
+    }
+    if (t.ts > f.lastTs) f.lastTs = t.ts;
+  }
+
+  const inside = [];
+  let holdingCount = 0;
+  let tierSCount = 0;
+  let freshCexCount = 0;
+
+  for (const [addr, f] of flows.entries()) {
+    if (f.buyUsd < 50) continue;
+    const solEst = Number((f.buyUsd / SOL_APPROX_USD).toFixed(2));
+    const avgBet = Number(f.info.avg_bet_sol || 2);
+    const conv = avgBet > 0 ? Number((solEst / avgBet).toFixed(1)) : 1.0;
+
+    const soldRatio = f.buyUsd > 0 ? f.sellUsd / f.buyUsd : 0;
+    let status = 'HOLDING';
+    let ok = true;
+    if (soldRatio >= 0.85) {
+      status = 'EXITED';
+      ok = false;
+    } else if (soldRatio >= 0.25) {
+      status = `TP ${Math.round(soldRatio * 100)}%`;
+      ok = false;
+    } else {
+      holdingCount++;
+    }
+
+    if (f.info.tier === 'S') tierSCount++;
+    if (f.info.tier === 'CEX') freshCexCount++;
+
+    inside.push({
+      address: addr,
+      name: f.info.label || `${addr.slice(0, 4)}..${addr.slice(-4)}`,
+      tier: f.info.tier === 'CEX' ? 'Fresh CEX' : `Tier ${f.info.tier}`,
+      role: f.info.role,
+      buyUsd: Math.round(f.buyUsd),
+      sol: `${solEst} SOL`,
+      conviction: conv >= 1.2 ? `${conv}× avg` : '1.0× avg',
+      convictionNum: conv,
+      status,
+      ok
+    });
+  }
+
+  // Also detect unindexed large organic whales ($1,200+ clean buy, 0 sell) in this pool
+  const whaleBuys = new Map();
+  for (const t of organicTrades) {
+    if (walletMap.has(t.wallet)) continue;
+    if (!whaleBuys.has(t.wallet)) whaleBuys.set(t.wallet, { buyUsd: 0, sellUsd: 0 });
+    const w = whaleBuys.get(t.wallet);
+    if (t.kind === 'buy') w.buyUsd += t.volumeUsd;
+    else w.sellUsd += t.volumeUsd;
+  }
+  let cleanWhales = 0;
+  for (const [addr, w] of whaleBuys.entries()) {
+    if (w.buyUsd >= 1200 && w.sellUsd <= w.buyUsd * 0.15) {
+      cleanWhales++;
+      if (inside.length < 6) {
+        inside.push({
+          address: addr,
+          name: `Whale ${addr.slice(0, 4)}..${addr.slice(-4)}`,
+          tier: 'New Whale',
+          role: 'Organic Buy',
+          buyUsd: Math.round(w.buyUsd),
+          sol: `${(w.buyUsd / SOL_APPROX_USD).toFixed(1)} SOL`,
+          conviction: 'Clean Buy',
+          convictionNum: 1.5,
+          status: 'HOLDING',
+          ok: true
+        });
+      }
+    }
+  }
+
+  const trackedCount = inside.filter((x) => x.tier !== 'New Whale').length;
+  let summary = 'Смарт-входов пока нет';
+  if (trackedCount > 0) {
+    summary = `${trackedCount} смарт(ов) • ${holdingCount}/${trackedCount} держат`;
+  } else if (cleanWhales > 0) {
+    summary = `${cleanWhales} крупных чистых покупателей (>$1.2K)`;
+  }
+
+  return {
+    inside: inside.sort((a, b) => b.buyUsd - a.buyUsd).slice(0, 8),
+    trackedCount,
+    holdingCount,
+    tierSCount,
+    freshCexCount,
+    cleanWhales,
+    summary
+  };
+}
+
+function addManualWallet({ address, label, tier = 'S', role = 'Manual Smart' }) {
+  const clean = String(address || '').trim();
+  if (clean.length < 32 || clean.length > 48) {
+    throw new Error('Некорректный Solana адрес кошелька');
+  }
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO wallets (address, label, role, tier, source, is_manual, is_banned, score, created_at, last_seen_at)
+    VALUES (?, ?, ?, ?, 'manual', 1, 0, 85, ?, ?)
+    ON CONFLICT(address) DO UPDATE SET
+      label = excluded.label,
+      role = excluded.role,
+      tier = excluded.tier,
+      is_manual = 1,
+      is_banned = 0,
+      ban_reason = NULL
+  `).run(clean, (label || `Custom ${clean.slice(0, 4)}..${clean.slice(-4)}`).trim(), role, tier, now, now);
+
+  addLog('wallets', `Добавлен кошелек вручную: ${label || clean.slice(0, 8)} (${tier})`);
+
+  const settings = getSettings();
+  if (settings.heliusApiKey) {
+    auditWalletWithHelius(clean, settings.heliusApiKey).catch(() => {});
+  }
+  return db.prepare('SELECT * FROM wallets WHERE address = ?').get(clean);
+}
+
+function removeWallet(address) {
+  db.prepare('DELETE FROM wallets WHERE address = ?').run(address);
+}
+
+function getWalletStatsAndList(tierFilter = 'all') {
+  const stats = db.prepare(`
+    SELECT
+      (SELECT COUNT(DISTINCT mint) FROM wallet_trades) AS tokensMined,
+      (SELECT COUNT(DISTINCT wallet) FROM wallet_trades) AS rawWalletsSeen,
+      (SELECT COUNT(*) FROM wallets WHERE is_banned = 1) AS botsBanned,
+      (SELECT COUNT(*) FROM wallets WHERE is_banned = 0 AND tier IN ('S', 'A', 'CEX')) AS activeTracked,
+      (SELECT COUNT(*) FROM wallets WHERE is_banned = 0 AND tier = 'S') AS tierS,
+      (SELECT COUNT(*) FROM wallets WHERE is_banned = 0 AND tier = 'A') AS tierA,
+      (SELECT COUNT(*) FROM wallets WHERE is_banned = 0 AND tier = 'CEX') AS freshCex
+  `).get();
+
+  let query = `SELECT * FROM wallets WHERE is_banned = 0`;
+  const params = [];
+  if (tierFilter !== 'all') {
+    query += ` AND tier = ?`;
+    params.push(tierFilter);
+  }
+  query += ` ORDER BY is_manual DESC, CASE tier WHEN 'S' THEN 1 WHEN 'CEX' THEN 2 WHEN 'A' THEN 3 ELSE 4 END, score DESC, total_buy_usd DESC LIMIT 120`;
+
+  const list = db.prepare(query).all(...params);
+  return { stats, list };
+}
+
+module.exports = {
+  analyzePoolTrades,
+  recordOrganicTrades,
+  recalculateKeylessWallets,
+  auditWalletWithHelius,
+  runWalletDiscovery,
+  getTokenSmartActivity,
+  addManualWallet,
+  removeWallet,
+  getWalletStatsAndList
+};
