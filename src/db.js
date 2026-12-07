@@ -154,7 +154,17 @@ db.exec(`
 // Safe migrations for existing DB files
 for (const sql of [
   'ALTER TABLE signal_journal ADD COLUMN is_favorite INTEGER DEFAULT 0',
-  'ALTER TABLE signal_journal ADD COLUMN factors_json TEXT'
+  'ALTER TABLE signal_journal ADD COLUMN factors_json TEXT',
+  "ALTER TABLE signals ADD COLUMN chain TEXT DEFAULT 'solana'",
+  "ALTER TABLE token_snapshots ADD COLUMN chain TEXT DEFAULT 'solana'",
+  "ALTER TABLE wallets ADD COLUMN chain TEXT DEFAULT 'solana'",
+  "ALTER TABLE wallet_trades ADD COLUMN chain TEXT DEFAULT 'solana'",
+  "ALTER TABLE signal_journal ADD COLUMN chain TEXT DEFAULT 'solana'",
+  "ALTER TABLE favorites ADD COLUMN chain TEXT DEFAULT 'solana'",
+  'CREATE INDEX IF NOT EXISTS idx_signals_chain ON signals(chain, updated_at)',
+  'CREATE INDEX IF NOT EXISTS idx_wallets_chain ON wallets(chain, tier)',
+  'CREATE INDEX IF NOT EXISTS idx_wt_chain_ts ON wallet_trades(chain, ts)',
+  'CREATE INDEX IF NOT EXISTS idx_journal_chain ON signal_journal(chain, created_at)'
 ]) {
   try { db.exec(sql); } catch {}
 }

@@ -1,4 +1,5 @@
 const { db, addLog } = require('./db');
+const { CHAIN_META, normalizeChain, normalizeAddress } = require('./config');
 const { getDexTokensBatch } = require('./providers');
 
 /**
@@ -6,12 +7,17 @@ const { getDexTokensBatch } = require('./providers');
  * along with the exact entry factor snapshot for post-mortem attribution.
  */
 function recordSignalToJournal(sig) {
+  const c = normalizeChain(sig.chain);
+  const mint = normalizeAddress(sig.mint, c);
   const cooldownCutoff = Date.now() - 12 * 3600 * 1000;
-  const isFav = db.prepare('SELECT 1 FROM favorites WHERE mint = ?').get(sig.mint) ? 1 : (sig.isFavorite ? 1 : 0);
+  const isFav = db.prepare("SELECT 1 FROM favorites WHERE mint = ? AND COALESCE(chain, 'solana') = ?").get(mint, c)
+    ? 1
+    : (sig.isFavorite ? 1 : 0);
 
   const existing = db.prepare(`
-    SELECT id, is_favorite FROM signal_journal WHERE mint = ? AND created_at >= ? LIMIT 1
-  `).get(sig.mint, cooldownCutoff);
+    SELECT id, is_favorite FROM signal_journal
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ? AND created_at >= ? LIMIT 1
+  `).get(mint, c, cooldownCutoff);
 
   if (existing) {
     if (isFav && !existing.is_favorite) {
@@ -36,10 +42,10 @@ function recordSignalToJournal(sig) {
     INSERT INTO signal_journal (
       mint, symbol, stream, stream_label, score, entry_mcap, entry_price,
       current_mcap, peak_mcap, min_mcap, max_x, max_dd_pct, smart_count,
-      is_favorite, factors_json, verdict, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, 0, ?, ?, ?, 'ACTIVE', ?, ?)
+      is_favorite, factors_json, verdict, created_at, updated_at, chain
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, 0, ?, ?, ?, 'ACTIVE', ?, ?, ?)
   `).run(
-    sig.mint,
+    mint,
     sig.symbol,
     sig.stream,
     sig.streamLabel,
@@ -53,30 +59,33 @@ function recordSignalToJournal(sig) {
     isFav,
     JSON.stringify(factors),
     now,
-    now
+    now,
+    c
   );
 
-  addLog('journal', `Записан в историю: $${sig.symbol} @ $${Math.round(sig.mcap / 1000)}K (Score ${sig.score}, ${sig.streamLabel})`);
+  addLog('journal', `[${CHAIN_META[c].label}] Записан в историю: $${sig.symbol} @ $${Math.round(sig.mcap / 1000)}K (Score ${sig.score}, ${sig.streamLabel})`);
   return true;
 }
 
-function toggleFavorite(mint, symbol = '') {
-  const exists = db.prepare('SELECT mint FROM favorites WHERE mint = ?').get(mint);
+function toggleFavorite(mint, symbol = '', chain = 'solana') {
+  const c = normalizeChain(chain);
+  const cleanMint = normalizeAddress(mint, c);
+  const exists = db.prepare("SELECT mint FROM favorites WHERE mint = ? AND COALESCE(chain, 'solana') = ?").get(cleanMint, c);
   if (exists) {
-    db.prepare('DELETE FROM favorites WHERE mint = ?').run(mint);
-    db.prepare('UPDATE signal_journal SET is_favorite = 0 WHERE mint = ?').run(mint);
-    return { mint, isFavorite: false };
+    db.prepare("DELETE FROM favorites WHERE mint = ? AND COALESCE(chain, 'solana') = ?").run(cleanMint, c);
+    db.prepare("UPDATE signal_journal SET is_favorite = 0 WHERE mint = ? AND COALESCE(chain, 'solana') = ?").run(cleanMint, c);
+    return { mint: cleanMint, chain: c, isFavorite: false };
   }
 
   const now = Date.now();
-  db.prepare('INSERT OR REPLACE INTO favorites (mint, symbol, created_at) VALUES (?, ?, ?)').run(mint, symbol, now);
-  const updated = db.prepare('UPDATE signal_journal SET is_favorite = 1 WHERE mint = ?').run(mint);
+  db.prepare('INSERT OR REPLACE INTO favorites (mint, symbol, created_at, chain) VALUES (?, ?, ?, ?)').run(cleanMint, symbol, now, c);
+  const updated = db.prepare("UPDATE signal_journal SET is_favorite = 1 WHERE mint = ? AND COALESCE(chain, 'solana') = ?").run(cleanMint, c);
 
-  // If this token is not yet in journal, copy its current signal snapshot into journal immediately
   if (updated.changes === 0) {
-    const sig = db.prepare('SELECT * FROM signals WHERE mint = ?').get(mint);
+    const sig = db.prepare("SELECT * FROM signals WHERE mint = ? AND COALESCE(chain, 'solana') = ?").get(cleanMint, c);
     if (sig) {
       recordSignalToJournal({
+        chain: c,
         mint: sig.mint,
         symbol: sig.symbol,
         stream: sig.stream,
@@ -99,25 +108,31 @@ function toggleFavorite(mint, symbol = '') {
       });
     }
   }
-  return { mint, isFavorite: true };
+  return { mint: cleanMint, chain: c, isFavorite: true };
 }
 
-function getFavoriteMints() {
-  return db.prepare('SELECT mint FROM favorites').all().map((r) => r.mint);
+function getFavoriteMints(chain = 'solana') {
+  const c = normalizeChain(chain);
+  return db.prepare("SELECT mint FROM favorites WHERE COALESCE(chain, 'solana') = ?").all(c).map((r) => r.mint);
 }
 
 /**
- * Update all open journal entries (within 48h window) in batched DexScreener requests.
+ * Update all open journal entries (within 48h window) in batched DexScreener requests per chain.
  */
-async function updateJournalOutcomes() {
-  const openRows = db.prepare(`
-    SELECT * FROM signal_journal WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 90
-  `).all();
+async function updateJournalOutcomes(chainFilter = null) {
+  const openRows = chainFilter
+    ? db.prepare("SELECT * FROM signal_journal WHERE closed_at IS NULL AND COALESCE(chain, 'solana') = ? ORDER BY created_at DESC LIMIT 90").all(normalizeChain(chainFilter))
+    : db.prepare('SELECT * FROM signal_journal WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 120').all();
 
   if (!openRows.length) return 0;
 
-  const mints = [...new Set(openRows.map((r) => r.mint))];
-  const dexMap = await getDexTokensBatch(mints);
+  const byChain = new Map();
+  for (const row of openRows) {
+    const c = normalizeChain(row.chain);
+    if (!byChain.has(c)) byChain.set(c, []);
+    byChain.get(c).push(row);
+  }
+
   const now = Date.now();
   const maxAgeMs = 48 * 3600 * 1000;
 
@@ -135,41 +150,47 @@ async function updateJournalOutcomes() {
   `);
 
   let updated = 0;
-  for (const row of openRows) {
-    const pair = dexMap.get(row.mint);
-    const curMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || row.entry_mcap);
-    const peakMcap = Math.max(Number(row.peak_mcap || row.entry_mcap), curMcap);
-    const minMcap = Math.min(Number(row.min_mcap || row.entry_mcap), curMcap);
-    const entry = Number(row.entry_mcap || 1);
-    const maxX = Number((peakMcap / entry).toFixed(2));
-    const maxDdPct = Number((((minMcap - entry) / entry) * 100).toFixed(1));
+  for (const [c, rows] of byChain.entries()) {
+    const mints = [...new Set(rows.map((r) => normalizeAddress(r.mint, c)))];
+    const dexMap = await getDexTokensBatch(mints, c);
 
-    const expired = (now - row.created_at) >= maxAgeMs;
-    let verdict = row.verdict || 'ACTIVE';
-    let closedAt = null;
+    for (const row of rows) {
+      const pair = dexMap.get(normalizeAddress(row.mint, c));
+      const curMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || row.entry_mcap);
+      const peakMcap = Math.max(Number(row.peak_mcap || row.entry_mcap), curMcap);
+      const minMcap = Math.min(Number(row.min_mcap || row.entry_mcap), curMcap);
+      const entry = Number(row.entry_mcap || 1);
+      const maxX = Number((peakMcap / entry).toFixed(2));
+      const maxDdPct = Number((((minMcap - entry) / entry) * 100).toFixed(1));
 
-    if (maxX >= 3.0) {
-      verdict = '3x+ HIT';
-      if (expired) closedAt = now;
-    } else if (maxX >= 2.0) {
-      verdict = '2x HIT';
-      if (expired) closedAt = now;
-    } else if (curMcap <= entry * 0.55 && expired) {
-      verdict = 'STOP';
-      closedAt = now;
-    } else if (expired) {
-      verdict = maxX >= 1.3 ? 'SMALL WIN' : 'FLAT/DEAD';
-      closedAt = now;
+      const expired = (now - row.created_at) >= maxAgeMs;
+      let verdict = row.verdict || 'ACTIVE';
+      let closedAt = null;
+
+      if (maxX >= 3.0) {
+        verdict = '3x+ HIT';
+        if (expired) closedAt = now;
+      } else if (maxX >= 2.0) {
+        verdict = '2x HIT';
+        if (expired) closedAt = now;
+      } else if (curMcap <= entry * 0.55 && expired) {
+        verdict = 'STOP';
+        closedAt = now;
+      } else if (expired) {
+        verdict = maxX >= 1.3 ? 'SMALL WIN' : 'FLAT/DEAD';
+        closedAt = now;
+      }
+
+      updateStmt.run(curMcap, peakMcap, minMcap, maxX, maxDdPct, verdict, now, closedAt, row.id);
+      updated++;
     }
-
-    updateStmt.run(curMcap, peakMcap, minMcap, maxX, maxDdPct, verdict, now, closedAt, row.id);
-    updated++;
   }
 
   return updated;
 }
 
-function computeFactorAttribution(entries) {
+function computeFactorAttribution(entries, chain = 'solana') {
+  const c = normalizeChain(chain);
   const defs = [
     { id: 'fav', label: '★ Избранное', test: (e) => Boolean(e.is_favorite) },
     { id: 'score75', label: 'Score ≥ 75', test: (e) => Number(e.score || 0) >= 75 },
@@ -177,7 +198,13 @@ function computeFactorAttribution(entries) {
     { id: 'cvd60', label: 'CVD ≥ 60% (покупки)', test: (e) => Number(e.factors?.cvdPct || 0) >= 60 },
     { id: 'rev', label: 'База после -50..80%', test: (e) => String(e.factors?.baseStatus || '').includes('База') },
     { id: 'top10', label: 'Top-10 < 20%', test: (e) => Number(e.factors?.top10Pct ?? 99) >= 0 && Number(e.factors?.top10Pct ?? 99) < 20 },
-    { id: 'cto', label: 'Dev: Sold (CTO)', test: (e) => String(e.factors?.devStatus || '').includes('Sold') }
+    {
+      id: 'cto',
+      label: c === 'bsc' ? 'Renounced / 0% Tax' : 'Dev: Sold (CTO)',
+      test: (e) => c === 'bsc'
+        ? (String(e.factors?.devStatus || '').includes('Renounced') || (Number(e.factors?.buyTax ?? 99) === 0 && Number(e.factors?.sellTax ?? 99) === 0))
+        : String(e.factors?.devStatus || '').includes('Sold')
+    }
   ];
 
   return defs.map((d) => {
@@ -200,16 +227,20 @@ function computeFactorAttribution(entries) {
   }).filter((x) => x.total > 0).sort((a, b) => b.pct2x - a.pct2x || b.avgX - a.avgX);
 }
 
-function getJournalSummary() {
+function getJournalSummary(chain = 'solana') {
+  const c = normalizeChain(chain);
   const cutoff14d = Date.now() - 14 * 24 * 3600 * 1000;
-  const favSet = new Set(getFavoriteMints());
+  const favSet = new Set(getFavoriteMints(c));
   const rows = db.prepare(`
-    SELECT * FROM signal_journal WHERE created_at >= ? ORDER BY created_at DESC LIMIT 150
-  `).all(cutoff14d).map((r) => {
+    SELECT * FROM signal_journal
+    WHERE COALESCE(chain, 'solana') = ? AND created_at >= ?
+    ORDER BY created_at DESC LIMIT 150
+  `).all(c, cutoff14d).map((r) => {
     let factors = {};
     try { factors = JSON.parse(r.factors_json || '{}'); } catch {}
     return {
       ...r,
+      chain: c,
       is_favorite: favSet.has(r.mint) ? 1 : Number(r.is_favorite || 0),
       factors,
       factors_json: undefined
@@ -243,13 +274,14 @@ function getJournalSummary() {
   const hit2xTotal = rows.filter((r) => r.max_x >= 2.0).length;
 
   return {
+    chain: c,
     total,
     favoritesCount: favSet.size,
     favoriteMints: [...favSet],
     hit3xPct: total ? Math.round((hit3xTotal / total) * 100) : 0,
     hit2xPct: total ? Math.round((hit2xTotal / total) * 100) : 0,
     streamStats,
-    factorStats: computeFactorAttribution(rows),
+    factorStats: computeFactorAttribution(rows, c),
     entries: rows
   };
 }

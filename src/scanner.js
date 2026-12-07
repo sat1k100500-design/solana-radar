@@ -1,12 +1,12 @@
 const { db, getSettings, addLog } = require('./db');
-const { BLACKLIST_MINTS } = require('./config');
+const { CHAIN_META, normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
 const {
   getDexCandidateMints,
   getDexTokensBatch,
-  getGeckoSolanaPools,
+  getGeckoPools,
   getGeckoOhlcv,
   getGeckoPoolTrades,
-  getRugCheckReport
+  getTokenSecurityReport
 } = require('./providers');
 const {
   analyzePoolTrades,
@@ -16,12 +16,10 @@ const {
 } = require('./walletEngine');
 const { recordSignalToJournal } = require('./journal');
 
-let scanInProgress = false;
-let lastScanStats = {
-  lastRunAt: null,
-  scannedCandidates: 0,
-  rejectedDead: 0,
-  activeSignals: 0
+const scanInProgressByChain = { solana: false, bsc: false };
+const lastScanStatsByChain = {
+  solana: { lastRunAt: null, scannedCandidates: 0, rejectedDead: 0, activeSignals: 0 },
+  bsc: { lastRunAt: null, scannedCandidates: 0, rejectedDead: 0, activeSignals: 0 }
 };
 
 /**
@@ -57,7 +55,6 @@ function analyzePriceStructure(ohlcv, currentPrice, currentMcap, settings) {
   const athMcap = currentMcap * Math.max(1, ratio);
   const drawdownPct = maxHigh > 0 ? Math.max(0, ((maxHigh - currentPrice) / maxHigh) * 100) : 0;
 
-  // Inspect recent 6 candles (~1.5h) for base stabilization vs falling knife
   const recent = ohlcv.slice(-6);
   const lows = recent.map((c) => Number(c[3] || c[4] || 0));
   const closes = recent.map((c) => Number(c[4] || 0));
@@ -66,20 +63,16 @@ function analyzePriceStructure(ohlcv, currentPrice, currentMcap, settings) {
   const lastClose = closes[closes.length - 1] || currentPrice;
   const prevClose = closes[closes.length - 2] || lastClose;
 
-  // Falling knife check: current price right at fresh bottom AND last 2 candles bleeding sharply
   const shortDropPct = prevClose > 0 ? ((lastClose - prevClose) / prevClose) * 100 : 0;
   const isFallingKnife = (lastClose <= recentMin * 1.015) && (shortDropPct < -10);
 
-  // Base stabilization: after ATH, at least 3 candles elapsed and current price bounced off local low without breaking down
   const candlesSinceAth = ohlcv.length - 1 - maxHighIdx;
   const isBaseStable = !isFallingKnife && candlesSinceAth >= 3 && (lastClose >= recentMin * 1.03);
 
-  // Volume wakeup: last 2 candles avg vs previous 4 candles avg
   const last2Vol = (vols.slice(-2).reduce((a, b) => a + b, 0)) / Math.max(1, vols.slice(-2).length);
   const prev4Vol = (vols.slice(0, -2).reduce((a, b) => a + b, 0)) / Math.max(1, vols.slice(0, -2).length);
   const volWakeupRatio = prev4Vol > 0 ? Number((last2Vol / prev4Vol).toFixed(2)) : 1;
 
-  // Staircase check: making higher lows over recent 8 candles and not crashed > 40%
   const win8 = ohlcv.slice(-8);
   const firstHalfLow = Math.min(...win8.slice(0, 4).map((c) => Number(c[3] || c[4])));
   const secondHalfLow = Math.min(...win8.slice(4).map((c) => Number(c[3] || c[4])));
@@ -103,7 +96,6 @@ function analyzePriceStructure(ohlcv, currentPrice, currentMcap, settings) {
   else if (isBaseStable) structureScore = 66;
   if (isFallingKnife) structureScore = 18;
 
-  // Downsample up to 24 points for clean SVG chart
   const step = Math.max(1, Math.floor(ohlcv.length / 24));
   const sparkline = [];
   for (let i = 0; i < ohlcv.length; i += step) {
@@ -126,13 +118,15 @@ function analyzePriceStructure(ohlcv, currentPrice, currentMcap, settings) {
 }
 
 /**
- * Score a single candidate token across all 4 pillars + Kill-Switch checks.
+ * Score a single candidate token across all 4 pillars + Chain-Specific Kill-Switch checks.
  */
-async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
-  const mint = pair.baseToken.address;
+async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = 'solana') {
+  const c = normalizeChain(chain);
+  const meta = CHAIN_META[c];
+  const mint = normalizeAddress(pair.baseToken.address, c);
   const symbol = pair.baseToken.symbol || 'UNKNOWN';
   const name = pair.baseToken.name || symbol;
-  const poolAddress = geckoPoolAddr || pair.pairAddress;
+  const poolAddress = normalizeAddress(geckoPoolAddr || pair.pairAddress, c);
   const mcap = Number(pair.marketCap || pair.fdv || 0);
   const liquidity = Number(pair.liquidity?.usd || 0);
   const priceUsd = Number(pair.priceUsd || 0);
@@ -144,17 +138,15 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
   const createdMs = Number(pair.pairCreatedAt || 0);
   const ageHours = createdMs > 0 ? Number(((Date.now() - createdMs) / 3600_000).toFixed(1)) : 0;
 
-  // Fetch OHLCV, live pool trades, and RugCheck report
-  const [ohlcv, rawTrades, rug] = await Promise.all([
-    getGeckoOhlcv(poolAddress, 15, 96),
-    getGeckoPoolTrades(poolAddress, 15),
-    getRugCheckReport(mint)
+  const [ohlcv, rawTrades, sec] = await Promise.all([
+    getGeckoOhlcv(poolAddress, 15, 96, c),
+    getGeckoPoolTrades(poolAddress, 15, c),
+    getTokenSecurityReport(mint, c)
   ]);
 
   const structure = analyzePriceStructure(ohlcv, priceUsd, mcap, settings);
   const tradeFlow = analyzePoolTrades(rawTrades);
 
-  // Fallback CVD to DexScreener 1h buy/sell ratio if GeckoTerminal trades were empty
   if (rawTrades.length === 0) {
     const b1h = Number(pair.txns?.h1?.buys || 0);
     const s1h = Number(pair.txns?.h1?.sells || 0);
@@ -166,33 +158,41 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
     }
   }
 
-  // Feed clean trades into wallet engine (keyless cross-token smart wallet mining)
   if (rawTrades.length) {
-    recordOrganicTrades({ mint, symbol, poolAddress, mcap }, tradeFlow);
-    recalculateKeylessWallets();
+    recordOrganicTrades({ mint, symbol, poolAddress, mcap }, tradeFlow, c);
+    recalculateKeylessWallets(c);
   }
-  const smart = getTokenSmartActivity(mint, tradeFlow.organicTrades);
+  const smart = getTokenSmartActivity(mint, tradeFlow.organicTrades, c);
 
-  // Track holder delta vs previous snapshot in SQLite
   const prevSnap = db.prepare(`
     SELECT total_holders FROM token_snapshots
-    WHERE mint = ? AND total_holders > 0
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ? AND total_holders > 0
     ORDER BY ts ASC LIMIT 1
-  `).get(mint);
-  const totalHolders = rug?.totalHolders || 0;
+  `).get(mint, c);
+  const totalHolders = sec?.totalHolders || 0;
   const holdersDelta = prevSnap && totalHolders ? totalHolders - prevSnap.totalHolders : 0;
 
   db.prepare(`
-    INSERT INTO token_snapshots (mint, mcap, price_usd, liquidity, volume_1h, total_holders, ts)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(mint, mcap, priceUsd, liquidity, vol1h, totalHolders, Date.now());
+    INSERT INTO token_snapshots (mint, mcap, price_usd, liquidity, volume_1h, total_holders, ts, chain)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(mint, mcap, priceUsd, liquidity, vol1h, totalHolders, Date.now(), c);
 
-  // --- Kill-Switch checks (eliminate dead / scam tokens) ---
+  // --- Kill-Switch checks (eliminate dead / scam / honeypot tokens) ---
   const rejectReasons = [];
-  if (rug?.mintAuthority) rejectReasons.push('Mint authority active');
-  if (rug?.freezeAuthority) rejectReasons.push('Freeze authority active');
-  if (rug && rug.top10Pct > settings.maxTop10Pct) rejectReasons.push(`Top10 ${rug.top10Pct}% > ${settings.maxTop10Pct}%`);
-  if (structure.isFallingKnife && smart.trackedCount === 0) rejectReasons.push('Падающий нож без базы');
+  if (c === 'bsc') {
+    if (sec?.isHoneypot) rejectReasons.push('Honeypot (нельзя продать)');
+    if (sec && (sec.buyTax > 10 || sec.sellTax > 10)) rejectReasons.push(`Высокий налог ${sec.buyTax}%/${sec.sellTax}%`);
+    if (sec?.isMintable) rejectReasons.push('Mintable контракт');
+    if (sec?.isProxy) rejectReasons.push('Proxy контракт');
+    if (sec?.isBlacklisted) rejectReasons.push('Blacklist функция');
+  } else {
+    if (sec?.mintAuthority) rejectReasons.push('Mint authority active');
+    if (sec?.freezeAuthority) rejectReasons.push('Freeze authority active');
+  }
+  if (sec && sec.top10Pct >= 0 && sec.top10Pct > settings.maxTop10Pct) {
+    rejectReasons.push(`Top10 ${sec.top10Pct}% > ${settings.maxTop10Pct}%`);
+  }
+  if (structure.isFallingKnife && smart.holdingCount === 0) rejectReasons.push('Падающий нож без базы');
   if (rawTrades.length >= 20 && tradeFlow.cvdPct < 38) rejectReasons.push(`Давление продаж (CVD ${tradeFlow.cvdPct}%)`);
   if (rawTrades.length >= 20 && tradeFlow.uniqueBuyers < 6) rejectReasons.push(`Мало уник. покупателей (${tradeFlow.uniqueBuyers})`);
 
@@ -203,7 +203,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
   if (smart.holdingCount >= 3) smartScore = 95;
   else if (smart.holdingCount === 2) smartScore = 88;
   else if (smart.holdingCount === 1) smartScore = 72 + (smart.tierSCount ? 10 : 0);
-  else if (smart.trackedCount > 0 && smart.holdingCount === 0) smartScore = 32; // All smarts already exited
+  else if (smart.trackedCount > 0 && smart.holdingCount === 0) smartScore = 32;
   else if (smart.cleanWhales >= 3) smartScore = 68;
   else if (smart.cleanWhales >= 1) smartScore = 52;
 
@@ -215,29 +215,40 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
     const sizePart = tradeFlow.avgBuyUsd >= 150 ? 20 : tradeFlow.avgBuyUsd >= 70 ? 12 : 4;
     volScore = Math.round(cvdPart + buyersPart + sizePart);
   } else {
-    // Fallback to DexScreener buys/sells if trades endpoint returned empty
     const b1h = Number(pair.txns?.h1?.buys || 0);
     const s1h = Number(pair.txns?.h1?.sells || 0);
     const ratio = (b1h + s1h) > 0 ? (b1h / (b1h + s1h)) * 100 : 50;
     volScore = Math.round(Math.min(85, Math.max(25, ratio)));
   }
 
-  // 3. Holder Rotation & Safety (weight 25%)
+  // 3. Holder Rotation & Contract Safety (weight 25%)
   let safetyScore = 55;
-  if (rug) {
+  if (sec) {
     let sc = 90;
-    if (rug.top10Pct > 28) sc -= 28;
-    else if (rug.top10Pct > 22) sc -= 14;
-    else if (rug.top10Pct > 16) sc -= 5;
+    if (sec.top10Pct >= 0) {
+      if (sec.top10Pct > 28) sc -= 28;
+      else if (sec.top10Pct > 22) sc -= 14;
+      else if (sec.top10Pct > 16) sc -= 5;
+    }
 
-    if (rug.creatorPct === 0) sc += 8; // Clean CTO
-    else if (rug.creatorPct > 3) sc -= 20;
-
-    if (rug.insidersCount > 30) sc -= 18;
-    else if (rug.insidersCount > 12) sc -= 8;
+    if (c === 'bsc') {
+      if (sec.isHoneypot) sc = 5;
+      if (sec.buyTax === 0 && sec.sellTax === 0) sc += 6;
+      else if (sec.sellTax > 5 || sec.buyTax > 5) sc -= 22;
+      else sc -= 8;
+      if (sec.ownerRenounced) sc += 6;
+      else sc -= 10;
+      if (!sec.openSource) sc -= 18;
+      if (sec.creatorPct > 3) sc -= 18;
+    } else {
+      if (sec.creatorPct === 0) sc += 8;
+      else if (sec.creatorPct > 3) sc -= 20;
+      if (sec.insidersCount > 30) sc -= 18;
+      else if (sec.insidersCount > 12) sc -= 8;
+    }
 
     if (totalHolders >= 1000) sc += 6;
-    else if (totalHolders < 250) sc -= 12;
+    else if (totalHolders > 0 && totalHolders < 250) sc -= 12;
 
     if (holdersDelta > 0) sc += 5;
     safetyScore = Math.max(10, Math.min(100, sc));
@@ -254,7 +265,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
     )
   );
 
-  // Stream classification (Wallet-First requires at least 1 smart still HOLDING)
+  // Stream classification
   let stream = 'reversal';
   let streamLabel = 'Reversal -60..80%';
   if (smart.holdingCount >= 2 && structure.isReversal) {
@@ -273,17 +284,25 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
 
   const status = rejectReasons.length ? 'REJECTED' : 'ACTIVE';
   const payload = {
+    chain: c,
     pillars: [
       { name: 'Smart Money Flow (35%)', val: smartScore, color: 'var(--success)' },
       { name: 'Качество объема & CVD (25%)', val: volScore, color: 'var(--info)' },
-      { name: 'Холдеры & Анти-бандл (25%)', val: safetyScore, color: 'var(--chart-3)' },
+      { name: c === 'bsc' ? 'Контракт & Анти-Honeypot (25%)' : 'Холдеры & Анти-бандл (25%)', val: safetyScore, color: 'var(--chart-3)' },
       { name: 'Структура базы / Тренд (15%)', val: structScore, color: 'var(--warning)' }
     ],
     sparkline: structure.sparkline,
     volWakeupRatio: structure.volWakeupRatio,
     walletsInside: smart.inside,
-    risks: rug?.risks || [],
-    dexUrl: pair.url || `https://dexscreener.com/solana/${mint}`,
+    risks: sec?.risks || [],
+    security: c === 'bsc' && sec ? {
+      buyTax: sec.buyTax,
+      sellTax: sec.sellTax,
+      isHoneypot: sec.isHoneypot,
+      openSource: sec.openSource,
+      ownerRenounced: sec.ownerRenounced
+    } : null,
+    dexUrl: pair.url || `https://dexscreener.com/${meta.dexId}/${mint}`,
     socials: pair.info?.socials || []
   };
 
@@ -296,7 +315,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
       cvd_pct, unique_buyers, unique_sellers, avg_buy_usd, wash_filtered,
       top10_pct, total_holders, holders_delta, dev_status, insiders_count, rug_score,
       base_status, smart_wallets_count, smart_summary, status, reject_reason, payload_json,
-      first_seen_at, updated_at
+      first_seen_at, updated_at, chain
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
@@ -304,7 +323,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?,
-      ?, ?
+      ?, ?, ?
     )
     ON CONFLICT(mint) DO UPDATE SET
       pool_address = excluded.pool_address,
@@ -342,20 +361,21 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
       status = excluded.status,
       reject_reason = excluded.reject_reason,
       payload_json = excluded.payload_json,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      chain = excluded.chain
   `).run(
-    mint, poolAddress, symbol, name, pair.dexId || 'solana', stream, streamLabel, compositeScore,
+    mint, poolAddress, symbol, name, pair.dexId || meta.dexId, stream, streamLabel, compositeScore,
     mcap, structure.athMcap, structure.drawdownPct, liquidity, vol5m, vol1h, vol24h,
     priceUsd, ch1h, ch6h, ageHours,
     tradeFlow.cvdPct, tradeFlow.uniqueBuyers, tradeFlow.uniqueSellers, tradeFlow.avgBuyUsd, tradeFlow.washFilteredCount,
-    rug?.top10Pct ?? -1, totalHolders, holdersDelta, rug?.devStatus || 'Unknown', rug?.insidersCount || 0, rug?.scoreNorm ?? -1,
+    sec?.top10Pct ?? -1, totalHolders, holdersDelta, sec?.devStatus || 'Unknown', sec?.insidersCount || 0, sec?.scoreNorm ?? -1,
     structure.baseStatus, smart.trackedCount, smart.summary, status, rejectReasons.join('; ') || null, JSON.stringify(payload),
-    now, now
+    now, now, c
   );
 
-  // Auto-record ALL discovered ACTIVE signals into history with full factor snapshot
   if (status === 'ACTIVE') {
     recordSignalToJournal({
+      chain: c,
       mint,
       symbol,
       stream,
@@ -363,60 +383,66 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null) {
       score: compositeScore,
       mcap,
       priceUsd,
-      smartWalletsCount: smart.trackedCount,
+      smartWalletsCount: smart.holdingCount,
       factors: {
         drawdownPct: structure.drawdownPct,
         cvdPct: tradeFlow.cvdPct,
         uniqueBuyers: tradeFlow.uniqueBuyers,
-        top10Pct: rug?.top10Pct ?? -1,
-        devStatus: rug?.devStatus || 'Unknown',
+        top10Pct: sec?.top10Pct ?? -1,
+        devStatus: sec?.devStatus || 'Unknown',
         baseStatus: structure.baseStatus,
-        insidersCount: rug?.insidersCount || 0,
+        insidersCount: sec?.insidersCount || 0,
+        buyTax: sec?.buyTax ?? null,
+        sellTax: sec?.sellTax ?? null,
         liquidity
       }
     });
   }
 
-  return { mint, symbol, score: compositeScore, status, rejectReasons };
+  return { chain: c, mint, symbol, score: compositeScore, status, rejectReasons };
 }
 
 /**
- * Main market scan cycle: collects candidates from DexScreener + GeckoTerminal + tracked wallets,
- * pre-filters to the mid-cap target zone ($80K-$1.2M), and deeply evaluates top candidates.
+ * Main market scan cycle per chain.
  */
-async function runMarketScan() {
-  if (scanInProgress) {
+async function runMarketScan(chain = 'solana') {
+  const c = normalizeChain(chain);
+  const meta = CHAIN_META[c];
+  if (scanInProgressByChain[c]) {
     return { skipped: true, reason: 'Scan already in progress' };
   }
-  scanInProgress = true;
+  scanInProgressByChain[c] = true;
   const settings = getSettings();
   const startedAt = Date.now();
-  addLog('scanner', `Старт сканирования рынка (MCap $${Math.round(settings.minMcap / 1000)}K–$${Math.round(settings.maxMcap / 1000)}K, Liq ≥ $${Math.round(settings.minLiquidity / 1000)}K)...`);
+  addLog('scanner', `[${meta.label}] Старт сканирования (MCap $${Math.round(settings.minMcap / 1000)}K–$${Math.round(settings.maxMcap / 1000)}K, Liq ≥ $${Math.round(settings.minLiquidity / 1000)}K)...`);
 
   try {
     const [dexMints, geckoPools] = await Promise.all([
-      getDexCandidateMints(),
-      getGeckoSolanaPools()
+      getDexCandidateMints(c),
+      getGeckoPools(c)
     ]);
 
-    // Also include mints recently touched by tracked smart wallets
     const smartMints = db.prepare(`
       SELECT DISTINCT last_token_mint AS mint FROM wallets
-      WHERE is_banned = 0 AND tier IN ('S', 'A', 'CEX') AND last_token_mint IS NOT NULL AND last_token_mint != ''
+      WHERE COALESCE(chain, 'solana') = ? AND is_banned = 0 AND tier IN ('S', 'A', 'CEX')
+        AND last_token_mint IS NOT NULL AND last_token_mint != ''
       ORDER BY last_seen_at DESC LIMIT 20
-    `).all().map((r) => r.mint);
+    `).all(c).map((r) => normalizeAddress(r.mint, c));
 
     const allMints = [...new Set([
       ...smartMints,
       ...geckoPools.map((p) => p.mint),
       ...dexMints
-    ])].filter((m) => m && !BLACKLIST_MINTS.has(m));
+    ])].filter((m) => m && !isBlacklistedMint(m, c));
 
-    const dexMap = await getDexTokensBatch(allMints);
+    const dexMap = await getDexTokensBatch(allMints, c);
 
-    // Pre-filter to target mid-cap zone before hitting rate-limited OHLCV/trades/RugCheck endpoints
     const preFiltered = [];
     let rejectedPre = 0;
+
+    // BSC mid-cap memes can have slightly lower 1h vol than peak Solana pumps, so scale gracefully if strict filter yields < 3
+    const minVol = c === 'bsc' ? Math.min(settings.minVolume1h, 4000) : settings.minVolume1h;
+    const minLiq = c === 'bsc' ? Math.min(settings.minLiquidity, 15000) : settings.minLiquidity;
 
     for (const pair of dexMap.values()) {
       const mcap = Number(pair.marketCap || pair.fdv || 0);
@@ -427,8 +453,8 @@ async function runMarketScan() {
       if (
         mcap < settings.minMcap ||
         mcap > settings.maxMcap ||
-        liq < settings.minLiquidity ||
-        vol1h < settings.minVolume1h ||
+        liq < minLiq ||
+        vol1h < minVol ||
         ageMin < settings.minAgeMinutes
       ) {
         rejectedPre++;
@@ -439,7 +465,6 @@ async function runMarketScan() {
 
     const geckoPoolByMint = new Map(geckoPools.map((p) => [p.mint, p.poolAddress]));
 
-    // Prioritize by 1h volume & smart-wallet overlap, evaluate up to 8 candidates per cycle cleanly
     preFiltered.sort((a, b) => Number(b.volume?.h1 || 0) - Number(a.volume?.h1 || 0));
     const batch = preFiltered.slice(0, 8);
 
@@ -448,18 +473,18 @@ async function runMarketScan() {
 
     for (const pair of batch) {
       try {
-        const res = await evaluateCandidate(pair, settings, geckoPoolByMint.get(pair.baseToken.address) || null);
+        const mint = normalizeAddress(pair.baseToken.address, c);
+        const res = await evaluateCandidate(pair, settings, geckoPoolByMint.get(mint) || null, c);
         if (res.status === 'ACTIVE') activeCount++;
         else rejectedKill++;
       } catch (err) {
-        addLog('scanner', `Ошибка анализа ${pair.baseToken?.symbol}: ${err.message}`, 'warn');
+        addLog('scanner', `[${meta.label}] Ошибка анализа ${pair.baseToken?.symbol}: ${err.message}`, 'warn');
       }
     }
 
-    // Refresh keyless wallet tiers after ingesting new pool trades
-    recalculateKeylessWallets();
+    recalculateKeylessWallets(c);
 
-    lastScanStats = {
+    lastScanStatsByChain[c] = {
       lastRunAt: Date.now(),
       durationSec: Number(((Date.now() - startedAt) / 1000).toFixed(1)),
       totalDiscovered: dexMap.size,
@@ -471,18 +496,19 @@ async function runMarketScan() {
 
     addLog(
       'scanner',
-      `Скан завершен за ${lastScanStats.durationSec}с: найдено ${dexMap.size} пар → в диапазоне ${preFiltered.length} → разобрано ${batch.length} (живых: ${activeCount}, отсеяно: ${rejectedKill})`
+      `[${meta.label}] Скан завершен за ${lastScanStatsByChain[c].durationSec}с: найдено ${dexMap.size} пар → в диапазоне ${preFiltered.length} → разобрано ${batch.length} (живых: ${activeCount}, отсеяно: ${rejectedKill})`
     );
-    return lastScanStats;
+    return lastScanStatsByChain[c];
   } finally {
-    scanInProgress = false;
+    scanInProgressByChain[c] = false;
   }
 }
 
-function getRadarSignals(filter = 'all', includeRejected = false) {
-  const cutoff = Date.now() - 12 * 3600 * 1000;
-  let sql = `SELECT * FROM signals WHERE updated_at >= ?`;
-  const params = [cutoff];
+function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solana') {
+  const c = normalizeChain(chain);
+  const cutoff = Date.now() - 24 * 3600 * 1000;
+  let sql = `SELECT * FROM signals WHERE COALESCE(chain, 'solana') = ? AND updated_at >= ?`;
+  const params = [c, cutoff];
   if (!includeRejected) {
     sql += ` AND status = 'ACTIVE'`;
   }
@@ -495,74 +521,82 @@ function getRadarSignals(filter = 'all', includeRejected = false) {
   const rows = db.prepare(sql).all(...params).map((r) => {
     let payload = {};
     try { payload = JSON.parse(r.payload_json || '{}'); } catch {}
-    return { ...r, ...payload, payload_json: undefined };
+    return { ...r, ...payload, chain: c, payload_json: undefined };
   });
 
   const rejected24h = db.prepare(`
-    SELECT COUNT(*) AS cnt FROM signals WHERE status = 'REJECTED' AND updated_at >= ?
-  `).get(Date.now() - 24 * 3600 * 1000)?.cnt || 0;
+    SELECT COUNT(*) AS cnt FROM signals
+    WHERE COALESCE(chain, 'solana') = ? AND status = 'REJECTED' AND updated_at >= ?
+  `).get(c, Date.now() - 24 * 3600 * 1000)?.cnt || 0;
 
+  const stats = lastScanStatsByChain[c] || {};
   return {
+    chain: c,
     signals: rows,
-    scanInProgress,
+    scanInProgress: Boolean(scanInProgressByChain[c]),
     stats: {
-      ...lastScanStats,
-      rejected24h: rejected24h + (lastScanStats.rejectedDead || 0)
+      ...stats,
+      rejected24h: rejected24h + (stats.rejectedDead || 0)
     }
   };
 }
 
-function extractSolanaAddress(input) {
+function extractTokenAddressAndChain(input, fallbackChain = 'solana') {
   const s = String(input || '').trim();
-  const matches = s.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g);
-  if (!matches || !matches.length) return null;
-  // Prefer the last valid base58 segment (works for URLs like dexscreener.com/solana/<addr> or gmgn.ai/sol/token/<addr>)
-  return matches[matches.length - 1];
+  const evmMatch = s.match(/0x[a-fA-F0-9]{40}/);
+  if (evmMatch) {
+    return { address: evmMatch[0].toLowerCase(), chain: 'bsc' };
+  }
+  const solMatches = s.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g);
+  if (solMatches && solMatches.length) {
+    return { address: solMatches[solMatches.length - 1], chain: 'solana' };
+  }
+  return { address: null, chain: normalizeChain(fallbackChain) };
 }
 
 /**
- * On-demand check for ANY user-provided Solana token CA or pool/DexScreener/GMGN URL.
- * Runs the full 4-pillar analysis (OHLCV + trades + RugCheck + smart wallets) regardless of mid-cap range.
+ * On-demand check for ANY user-provided Solana or BNB (BSC) token CA or DexScreener/GMGN URL.
+ * Auto-detects chain from the address format!
  */
-async function checkSingleToken(rawInput) {
-  const addr = extractSolanaAddress(rawInput);
+async function checkSingleToken(rawInput, preferredChain = 'solana') {
+  const { address: addr, chain: c } = extractTokenAddressAndChain(rawInput, preferredChain);
   if (!addr) {
-    throw new Error('Не найден корректный Solana CA (вставь адрес токена или ссылку DexScreener/GMGN)');
+    throw new Error('Не найден корректный CA (вставь адрес Solana или 0x... BNB, либо ссылку DexScreener/GMGN)');
   }
 
+  const meta = CHAIN_META[c];
   const settings = getSettings();
   let pair = null;
-  const dexMap = await getDexTokensBatch([addr]);
+  const dexMap = await getDexTokensBatch([addr], c);
   pair = dexMap.get(addr) || [...dexMap.values()][0] || null;
 
-  // Fallback: user may have pasted a pool/pair address from DexScreener URL
   if (!pair) {
     try {
-      const res = await fetch(`https://api.dexscreener.com/latest/dex/pairs/solana/${addr}`);
+      const res = await fetch(`https://api.dexscreener.com/latest/dex/pairs/${c}/${addr}`);
       if (res.ok) {
         const data = await res.json();
         const pairs = Array.isArray(data?.pairs) ? data.pairs : (data?.pair ? [data.pair] : []);
-        pair = pairs.find((p) => p?.chainId === 'solana' && p?.baseToken?.address) || null;
+        pair = pairs.find((p) => p?.chainId === c && p?.baseToken?.address) || null;
       }
     } catch {}
   }
 
   if (!pair || !pair.baseToken?.address) {
-    throw new Error('Токен не найден на DexScreener (Solana). Проверь адрес CA.');
+    throw new Error(`Токен не найден на DexScreener (${meta.name}). Проверь адрес CA.`);
   }
 
-  const res = await evaluateCandidate(pair, settings, pair.pairAddress || null);
-  recalculateKeylessWallets();
+  const res = await evaluateCandidate(pair, settings, pair.pairAddress || null, c);
+  recalculateKeylessWallets(c);
 
   const row = db.prepare(`SELECT * FROM signals WHERE mint = ?`).get(res.mint);
   let signal = null;
   if (row) {
     let payload = {};
     try { payload = JSON.parse(row.payload_json || '{}'); } catch {}
-    signal = { ...row, ...payload, payload_json: undefined };
+    signal = { ...row, ...payload, chain: c, payload_json: undefined };
   }
 
-  addLog('scanner', `Ручная проверка $${res.symbol} (${res.mint.slice(0, 5)}..): Score ${res.score}/100 (${res.status})`);
+  addLog('scanner', `[${meta.label}] Ручная проверка $${res.symbol} (${res.mint.slice(0, 6)}..): Score ${res.score}/100 (${res.status})`);
   return signal;
 }
 
@@ -570,5 +604,5 @@ module.exports = {
   runMarketScan,
   getRadarSignals,
   checkSingleToken,
-  isScanRunning: () => scanInProgress
+  isScanRunning: (chain = 'solana') => Boolean(scanInProgressByChain[normalizeChain(chain)])
 };

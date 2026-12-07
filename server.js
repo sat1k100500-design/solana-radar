@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PORT } = require('./src/config');
+const { PORT, normalizeChain } = require('./src/config');
 const { getSettings, saveSettings, getLogs, addLog } = require('./src/db');
 const { runMarketScan, getRadarSignals, checkSingleToken } = require('./src/scanner');
 const {
@@ -17,7 +17,7 @@ const { embedSnapshotIntoHtml } = require('./src/snapshot');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-let walletJobRunning = false;
+const walletJobRunningByChain = { solana: false, bsc: false };
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -63,13 +63,14 @@ const server = http.createServer(async (req, res) => {
   try {
     // --- API Routes ---
     if (pathname === '/api/state' && req.method === 'GET') {
+      const chain = normalizeChain(url.searchParams.get('chain') || 'solana');
       const radarFilter = url.searchParams.get('filter') || 'all';
       const includeRejected = url.searchParams.get('rejected') === '1';
       const walletTier = url.searchParams.get('tier') || 'all';
 
-      const radar = getRadarSignals(radarFilter === 'fav' ? 'all' : radarFilter, includeRejected);
-      const wallets = getWalletStatsAndList(walletTier);
-      const journal = getJournalSummary();
+      const radar = getRadarSignals(radarFilter === 'fav' ? 'all' : radarFilter, includeRejected, chain);
+      const wallets = getWalletStatsAndList(walletTier, chain);
+      const journal = getJournalSummary(chain);
       if (radarFilter === 'fav') {
         const favSet = new Set(journal.favoriteMints || []);
         radar.signals = radar.signals.filter((s) => favSet.has(s.mint));
@@ -78,9 +79,10 @@ const server = http.createServer(async (req, res) => {
       const logs = getLogs(50);
 
       return sendJson(res, 200, {
+        chain,
         radar,
         wallets,
-        walletJobRunning,
+        walletJobRunning: Boolean(walletJobRunningByChain[chain]),
         journal,
         settings,
         logs,
@@ -89,34 +91,42 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/scan' && req.method === 'POST') {
-      runMarketScan().catch((e) => addLog('scanner', `Ошибка скана: ${e.message}`, 'error'));
-      return sendJson(res, 202, { ok: true, message: 'Сканирование запущено' });
+      const body = await readBody(req);
+      const chain = normalizeChain(body.chain || url.searchParams.get('chain') || 'solana');
+      runMarketScan(chain)
+        .then(() => embedSnapshotIntoHtml())
+        .catch((e) => addLog('scanner', `[${chain}] Ошибка скана: ${e.message}`, 'error'));
+      return sendJson(res, 202, { ok: true, chain, message: 'Сканирование запущено' });
     }
 
     if (pathname === '/api/check' && req.method === 'POST') {
       const body = await readBody(req);
       try {
-        const signal = await checkSingleToken(body.query || body.mint || '');
+        const signal = await checkSingleToken(body.query || body.mint || '', body.chain || 'solana');
         embedSnapshotIntoHtml();
-        return sendJson(res, 200, { ok: true, signal });
+        return sendJson(res, 200, { ok: true, chain: signal.chain, signal });
       } catch (err) {
         return sendJson(res, 400, { error: err.message || 'Не удалось проверить токен' });
       }
     }
 
     if (pathname === '/api/wallets/discover' && req.method === 'POST') {
-      if (!walletJobRunning) {
-        walletJobRunning = true;
-        runWalletDiscovery()
-          .catch((e) => addLog('wallets', `Ошибка поиска кошельков: ${e.message}`, 'error'))
-          .finally(() => { walletJobRunning = false; });
+      const body = await readBody(req);
+      const chain = normalizeChain(body.chain || url.searchParams.get('chain') || 'solana');
+      if (!walletJobRunningByChain[chain]) {
+        walletJobRunningByChain[chain] = true;
+        runWalletDiscovery(chain)
+          .then(() => embedSnapshotIntoHtml())
+          .catch((e) => addLog('wallets', `[${chain}] Ошибка поиска кошельков: ${e.message}`, 'error'))
+          .finally(() => { walletJobRunningByChain[chain] = false; });
       }
-      return sendJson(res, 202, { ok: true, message: 'Поиск кошельков запущен' });
+      return sendJson(res, 202, { ok: true, chain, message: 'Поиск кошельков запущен' });
     }
 
     if (pathname === '/api/wallets/add' && req.method === 'POST') {
       const body = await readBody(req);
       const wallet = addManualWallet(body);
+      embedSnapshotIntoHtml();
       return sendJson(res, 200, { ok: true, wallet });
     }
 
@@ -133,25 +143,27 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/wallets/') && req.method === 'DELETE') {
       const address = decodeURIComponent(pathname.replace('/api/wallets/', ''));
       removeWallet(address);
+      embedSnapshotIntoHtml();
       return sendJson(res, 200, { ok: true });
     }
 
     if (pathname === '/api/favorites/toggle' && req.method === 'POST') {
       const body = await readBody(req);
-      const resFav = toggleFavorite(body.mint, body.symbol || '');
+      const resFav = toggleFavorite(body.mint, body.symbol || '', body.chain || 'solana');
       embedSnapshotIntoHtml();
       return sendJson(res, 200, { ok: true, ...resFav });
     }
 
     if (pathname === '/api/journal/refresh' && req.method === 'POST') {
-      const updated = await updateJournalOutcomes();
+      const body = await readBody(req);
+      const chain = body.chain ? normalizeChain(body.chain) : null;
+      const updated = await updateJournalOutcomes(chain);
       embedSnapshotIntoHtml();
       return sendJson(res, 200, { ok: true, updated });
     }
 
     if (pathname === '/api/settings' && req.method === 'POST') {
       const body = await readBody(req);
-      // Do not overwrite existing API key with masked placeholder
       if (typeof body.heliusApiKey === 'string' && body.heliusApiKey.includes('••••')) {
         delete body.heliusApiKey;
       }
@@ -180,50 +192,64 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// --- Background Schedulers ---
+// --- Background Schedulers (Solana + BNB Chain) ---
 function startSchedulers() {
-  // Initial scan shortly after boot, then chain initial wallet discovery cleanly
-  setTimeout(() => {
-    runMarketScan()
-      .then(() => embedSnapshotIntoHtml())
-      .catch((e) => addLog('scanner', `Init scan error: ${e.message}`, 'error'))
-      .finally(() => {
-        if (!walletJobRunning) {
-          walletJobRunning = true;
-          runWalletDiscovery()
-            .then(() => embedSnapshotIntoHtml())
-            .catch((e) => addLog('wallets', `Wallet discovery error: ${e.message}`, 'warn'))
-            .finally(() => { walletJobRunning = false; });
+  setTimeout(async () => {
+    for (const chain of ['solana', 'bsc']) {
+      try {
+        await runMarketScan(chain);
+        embedSnapshotIntoHtml();
+      } catch (e) {
+        addLog('scanner', `[${chain}] Init scan error: ${e.message}`, 'error');
+      }
+    }
+    for (const chain of ['solana', 'bsc']) {
+      if (!walletJobRunningByChain[chain]) {
+        walletJobRunningByChain[chain] = true;
+        try {
+          await runWalletDiscovery(chain);
+          embedSnapshotIntoHtml();
+        } catch (e) {
+          addLog('wallets', `[${chain}] Wallet discovery error: ${e.message}`, 'warn');
+        } finally {
+          walletJobRunningByChain[chain] = false;
         }
-      });
+      }
+    }
   }, 1500);
 
-  // Periodic market scan
   setInterval(() => {
     const { scanIntervalSec } = getSettings();
     const minMs = Math.max(45, Number(scanIntervalSec || 120)) * 1000;
-    const { stats } = getRadarSignals();
-    if (!stats.lastRunAt || Date.now() - stats.lastRunAt >= minMs) {
-      runMarketScan()
-        .then(() => embedSnapshotIntoHtml())
-        .catch((e) => addLog('scanner', `Scheduled scan error: ${e.message}`, 'error'));
+    for (const chain of ['solana', 'bsc']) {
+      const { stats } = getRadarSignals('all', false, chain);
+      if (!stats.lastRunAt || Date.now() - stats.lastRunAt >= minMs) {
+        runMarketScan(chain)
+          .then(() => embedSnapshotIntoHtml())
+          .catch((e) => addLog('scanner', `[${chain}] Scheduled scan error: ${e.message}`, 'error'));
+      }
     }
-  }, 20_000);
+  }, 25_000);
 
-  // Periodic auto-journal price tracking (every 3 minutes)
   setInterval(() => {
     updateJournalOutcomes()
       .then(() => embedSnapshotIntoHtml())
       .catch((e) => addLog('journal', `Journal update error: ${e.message}`, 'warn'));
   }, 180_000);
 
-  setInterval(() => {
-    if (!walletJobRunning) {
-      walletJobRunning = true;
-      runWalletDiscovery()
-        .then(() => embedSnapshotIntoHtml())
-        .catch((e) => addLog('wallets', `Wallet discovery error: ${e.message}`, 'warn'))
-        .finally(() => { walletJobRunning = false; });
+  setInterval(async () => {
+    for (const chain of ['solana', 'bsc']) {
+      if (!walletJobRunningByChain[chain]) {
+        walletJobRunningByChain[chain] = true;
+        try {
+          await runWalletDiscovery(chain);
+          embedSnapshotIntoHtml();
+        } catch (e) {
+          addLog('wallets', `[${chain}] Wallet discovery error: ${e.message}`, 'warn');
+        } finally {
+          walletJobRunningByChain[chain] = false;
+        }
+      }
     }
   }, 30 * 60_000);
 }
@@ -240,7 +266,7 @@ function getLanIp() {
 server.listen(PORT, '0.0.0.0', () => {
   const lan = getLanIp();
   const lanStr = lan ? ` (Wi-Fi/телефон: http://${lan}:${PORT})` : '';
-  addLog('system', `Solana Radar запущен на http://localhost:${PORT}${lanStr}`);
-  console.log(`Solana Radar running at http://localhost:${PORT}${lanStr}`);
+  addLog('system', `Meme Radar (SOL + BNB) запущен на http://localhost:${PORT}${lanStr}`);
+  console.log(`Meme Radar (SOL + BNB) running at http://localhost:${PORT}${lanStr}`);
   startSchedulers();
 });

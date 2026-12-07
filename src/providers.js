@@ -1,12 +1,13 @@
 const { RateLimiter, TTLCache, fetchJson } = require('./rateLimiter');
-const { BLACKLIST_MINTS } = require('./config');
+const { normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
 
 const dexLimiter = new RateLimiter(350);
 const geckoLimiter = new RateLimiter(2300); // ~26 req/min to stay safely under GeckoTerminal free tier
 const rugLimiter = new RateLimiter(650);
+const bscSecLimiter = new RateLimiter(500);
 const heliusLimiter = new RateLimiter(450);
 
-const cache = new TTLCache(1500);
+const cache = new TTLCache(2000);
 
 async function cached(key, ttlMs, fn) {
   const hit = cache.get(key);
@@ -18,23 +19,25 @@ async function cached(key, ttlMs, fn) {
   return val;
 }
 
-// --- DexScreener (Free, No Key) ---
+// --- DexScreener (Free, No Key, Multi-Chain) ---
 
-async function getDexCandidateMints() {
-  return cached('dex:candidates', 60_000, async () => {
+async function getDexCandidateMints(chain = 'solana') {
+  const c = normalizeChain(chain);
+  return cached(`dex:candidates:${c}`, 60_000, async () => {
     const urls = [
       'https://api.dexscreener.com/token-boosts/latest/v1',
       'https://api.dexscreener.com/token-boosts/top/v1',
       'https://api.dexscreener.com/token-profiles/latest/v1'
     ];
     const mints = new Set();
+
     for (const url of urls) {
       try {
         const data = await dexLimiter.schedule(() => fetchJson(url));
         if (Array.isArray(data)) {
           for (const item of data) {
-            if (item?.chainId === 'solana' && item.tokenAddress && !BLACKLIST_MINTS.has(item.tokenAddress)) {
-              mints.add(item.tokenAddress);
+            if (item?.chainId === c && item.tokenAddress && !isBlacklistedMint(item.tokenAddress, c)) {
+              mints.add(normalizeAddress(item.tokenAddress, c));
             }
           }
         }
@@ -42,21 +45,48 @@ async function getDexCandidateMints() {
         // Non-fatal; continue with other sources
       }
     }
+
+    // For BNB Chain (BSC), enrich discovery with Four.meme (*4444) & PancakeSwap active memecoins
+    if (c === 'bsc') {
+      const searchQueries = ['4444', 'pancakeswap'];
+      for (const q of searchQueries) {
+        try {
+          const data = await dexLimiter.schedule(() =>
+            fetchJson(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q)}`)
+          );
+          for (const pair of data?.pairs || []) {
+            if (pair?.chainId !== 'bsc' || !pair?.baseToken?.address) continue;
+            const addr = normalizeAddress(pair.baseToken.address, 'bsc');
+            if (!isBlacklistedMint(addr, 'bsc') && Number(pair?.liquidity?.usd || 0) >= 8000) {
+              mints.add(addr);
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
     return [...mints];
   });
 }
 
-async function getDexTokensBatch(mints) {
-  const unique = [...new Set(mints.filter((m) => m && !BLACKLIST_MINTS.has(m)))];
+async function getDexTokensBatch(mints, chain = 'solana') {
+  const c = normalizeChain(chain);
+  const unique = [...new Set(
+    mints
+      .filter((m) => m && !isBlacklistedMint(m, c))
+      .map((m) => normalizeAddress(m, c))
+  )];
   const byMint = new Map();
 
   for (let i = 0; i < unique.length; i += 30) {
     const chunk = unique.slice(i, i + 30);
-    const cacheKey = `dex:batch:${chunk.join(',')}`;
+    const cacheKey = `dex:batch:${c}:${chunk.join(',')}`;
     const pairs = await cached(cacheKey, 25_000, async () => {
       try {
         const data = await dexLimiter.schedule(() =>
-          fetchJson(`https://api.dexscreener.com/tokens/v1/solana/${chunk.join(',')}`)
+          fetchJson(`https://api.dexscreener.com/tokens/v1/${c}/${chunk.join(',')}`)
         );
         return Array.isArray(data) ? data : [];
       } catch {
@@ -65,8 +95,8 @@ async function getDexTokensBatch(mints) {
     });
 
     for (const pair of pairs) {
-      if (pair?.chainId !== 'solana' || !pair?.baseToken?.address) continue;
-      const mint = pair.baseToken.address;
+      if (pair?.chainId !== c || !pair?.baseToken?.address) continue;
+      const mint = normalizeAddress(pair.baseToken.address, c);
       const liq = Number(pair?.liquidity?.usd || 0);
       const prev = byMint.get(mint);
       if (!prev || liq > Number(prev?.liquidity?.usd || 0)) {
@@ -77,15 +107,24 @@ async function getDexTokensBatch(mints) {
   return byMint;
 }
 
-// --- GeckoTerminal (Free, No Key) ---
+// --- GeckoTerminal (Free, No Key, Multi-Chain) ---
 
-async function getGeckoSolanaPools() {
-  return cached('gecko:pools', 90_000, async () => {
-    const endpoints = [
-      'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1',
-      'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=2',
-      'https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1&sort=h24_volume_usd_desc'
-    ];
+async function getGeckoPools(chain = 'solana') {
+  const c = normalizeChain(chain);
+  return cached(`gecko:pools:${c}`, 90_000, async () => {
+    const endpoints = c === 'bsc'
+      ? [
+          'https://api.geckoterminal.com/api/v2/networks/bsc/trending_pools?page=1',
+          'https://api.geckoterminal.com/api/v2/networks/bsc/new_pools?page=1',
+          'https://api.geckoterminal.com/api/v2/networks/bsc/dexes/pancakeswap_v2/pools?page=1&sort=h24_volume_usd_desc'
+        ]
+      : [
+          'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1',
+          'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=2',
+          'https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1&sort=h24_volume_usd_desc'
+        ];
+
+    const prefix = `${c}_`;
     const results = [];
     const seen = new Set();
 
@@ -94,9 +133,10 @@ async function getGeckoSolanaPools() {
         const res = await geckoLimiter.schedule(() => fetchJson(url));
         for (const item of res?.data || []) {
           const baseId = item?.relationships?.base_token?.data?.id || '';
-          const mint = baseId.replace(/^solana_/, '');
-          const poolAddress = item?.attributes?.address;
-          if (!mint || !poolAddress || BLACKLIST_MINTS.has(mint) || seen.has(mint)) continue;
+          const rawMint = baseId.startsWith(prefix) ? baseId.slice(prefix.length) : baseId;
+          const mint = normalizeAddress(rawMint, c);
+          const poolAddress = normalizeAddress(item?.attributes?.address, c);
+          if (!mint || !poolAddress || isBlacklistedMint(mint, c) || seen.has(mint)) continue;
           seen.add(mint);
           results.push({
             mint,
@@ -115,14 +155,19 @@ async function getGeckoSolanaPools() {
   });
 }
 
-async function getGeckoOhlcv(poolAddress, aggregate = 15, limit = 96) {
+async function getGeckoSolanaPools() {
+  return getGeckoPools('solana');
+}
+
+async function getGeckoOhlcv(poolAddress, aggregate = 15, limit = 96, chain = 'solana') {
   if (!poolAddress) return [];
-  return cached(`gecko:ohlcv:${poolAddress}:${aggregate}:${limit}`, 180_000, async () => {
+  const c = normalizeChain(chain);
+  const pAddr = normalizeAddress(poolAddress, c);
+  return cached(`gecko:ohlcv:${c}:${pAddr}:${aggregate}:${limit}`, 180_000, async () => {
     try {
-      const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddress}/ohlcv/minute?aggregate=${aggregate}&limit=${limit}`;
+      const url = `https://api.geckoterminal.com/api/v2/networks/${c}/pools/${pAddr}/ohlcv/minute?aggregate=${aggregate}&limit=${limit}`;
       const res = await geckoLimiter.schedule(() => fetchJson(url));
       const list = res?.data?.attributes?.ohlcv_list || [];
-      // Sort ascending by timestamp: [ts, open, high, low, close, volume]
       return [...list].sort((a, b) => a[0] - b[0]);
     } catch {
       return [];
@@ -130,11 +175,13 @@ async function getGeckoOhlcv(poolAddress, aggregate = 15, limit = 96) {
   });
 }
 
-async function getGeckoPoolTrades(poolAddress, minUsd = 15) {
+async function getGeckoPoolTrades(poolAddress, minUsd = 15, chain = 'solana') {
   if (!poolAddress) return [];
-  return cached(`gecko:trades:${poolAddress}`, 120_000, async () => {
+  const c = normalizeChain(chain);
+  const pAddr = normalizeAddress(poolAddress, c);
+  return cached(`gecko:trades:${c}:${pAddr}`, 120_000, async () => {
     try {
-      const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddress}/trades?trade_volume_in_usd_greater_than=${minUsd}`;
+      const url = `https://api.geckoterminal.com/api/v2/networks/${c}/pools/${pAddr}/trades?trade_volume_in_usd_greater_than=${minUsd}`;
       const res = await geckoLimiter.schedule(() => fetchJson(url));
       return (res?.data || []).map((item) => {
         const a = item.attributes || {};
@@ -142,7 +189,7 @@ async function getGeckoPoolTrades(poolAddress, minUsd = 15) {
           blockNumber: Number(a.block_number || 0),
           ts: a.block_timestamp ? Date.parse(a.block_timestamp) : Date.now(),
           txHash: a.tx_hash || '',
-          wallet: a.tx_from_address || '',
+          wallet: normalizeAddress(a.tx_from_address || '', c),
           kind: a.kind || '', // 'buy' or 'sell'
           volumeUsd: Number(a.volume_in_usd || 0),
           priceUsd: a.kind === 'buy'
@@ -158,7 +205,7 @@ async function getGeckoPoolTrades(poolAddress, minUsd = 15) {
   });
 }
 
-// --- RugCheck (Free, No Key) ---
+// --- Solana RugCheck (Free, No Key) ---
 
 async function getRugCheckReport(mint) {
   if (!mint) return null;
@@ -188,6 +235,7 @@ async function getRugCheckReport(mint) {
       else if (creatorPct >= 0.2) devStatus = `Holds ${creatorPct.toFixed(2)}%`;
 
       return {
+        chain: 'solana',
         mintAuthority: data.token?.mintAuthority || null,
         freezeAuthority: data.token?.freezeAuthority || null,
         totalHolders: Number(data.totalHolders || 0),
@@ -205,7 +253,115 @@ async function getRugCheckReport(mint) {
   });
 }
 
-// --- Helius Enhanced API (Optional Free Key for Deep Wallet Audit & Live Tracking) ---
+// --- BSC / BNB Chain Security: GoPlus Security + Honeypot.is (Free, No Key) ---
+
+const ZERO_OR_DEAD = new Set([
+  '',
+  '0x0000000000000000000000000000000000000000',
+  '0x000000000000000000000000000000000000dead',
+  '0x0000000000000000000000000000000000000001'
+]);
+
+async function getBscSecurityReport(address) {
+  if (!address) return null;
+  const addr = address.toLowerCase();
+  return cached(`bscsec:${addr}`, 900_000, async () => {
+    const [gpRes, hpRes] = await Promise.allSettled([
+      bscSecLimiter.schedule(() =>
+        fetchJson(`https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=${addr}`)
+      ),
+      bscSecLimiter.schedule(() =>
+        fetchJson(`https://api.honeypot.is/v2/IsHoneypot?address=${addr}&chainID=56`)
+      )
+    ]);
+
+    const gp = gpRes.status === 'fulfilled' ? (gpRes.value?.result?.[addr] || null) : null;
+    const hp = hpRes.status === 'fulfilled' ? (hpRes.value || null) : null;
+    if (!gp && !hp) return null;
+
+    const isHoneypot = gp?.is_honeypot === '1' || hp?.honeypotResult?.isHoneypot === true;
+    const gpBuyTax = gp?.buy_tax !== undefined && gp?.buy_tax !== '' ? Number(gp.buy_tax) * 100 : null;
+    const gpSellTax = gp?.sell_tax !== undefined && gp?.sell_tax !== '' ? Number(gp.sell_tax) * 100 : null;
+    const hpBuyTax = hp?.simulationSuccess && hp?.simulationResult?.buyTax != null ? Number(hp.simulationResult.buyTax) : null;
+    const hpSellTax = hp?.simulationSuccess && hp?.simulationResult?.sellTax != null ? Number(hp.simulationResult.sellTax) : null;
+
+    const buyTax = Number(Math.max(gpBuyTax || 0, hpBuyTax || 0).toFixed(1));
+    const sellTax = Number(Math.max(gpSellTax || 0, hpSellTax || 0).toFixed(1));
+
+    const isMintable = gp?.is_mintable === '1';
+    const isProxy = gp?.is_proxy === '1' || hp?.contractCode?.isProxy === true;
+    const isBlacklisted = gp?.is_blacklisted === '1';
+    const canTakeBack = gp?.can_take_back_ownership === '1';
+    const hiddenOwner = gp?.hidden_owner === '1';
+    const openSource = gp ? gp.is_open_source === '1' : (hp?.contractCode?.openSource !== false);
+
+    const ownerAddr = String(gp?.owner_address || '').toLowerCase();
+    const ownerRenounced = ZERO_OR_DEAD.has(ownerAddr) && !hiddenOwner && !canTakeBack;
+
+    // Calculate non-contract, non-dead Top-10 holders % from GoPlus
+    let top10Pct = -1;
+    if (Array.isArray(gp?.holders) && gp.holders.length) {
+      const nonLp = gp.holders.filter((h) => {
+        const a = String(h.address || '').toLowerCase();
+        if (ZERO_OR_DEAD.has(a)) return false;
+        if (Number(h.is_contract) === 1 || Number(h.is_locked) === 1) return false;
+        const tag = String(h.tag || '').toLowerCase();
+        if (tag.includes('pancake') || tag.includes('pool') || tag.includes('burn') || tag.includes('dead') || tag.includes('lock') || tag.includes('four')) return false;
+        return true;
+      });
+      top10Pct = Number(
+        nonLp.slice(0, 10).reduce((acc, h) => acc + Number(h.percent || 0) * 100, 0).toFixed(2)
+      );
+    }
+
+    const totalHolders = Number(gp?.holder_count || hp?.token?.totalHolders || 0);
+    const creatorPct = Number(((Number(gp?.creator_percent || 0)) * 100).toFixed(2));
+
+    let devStatus = ownerRenounced ? 'Renounced (CTO)' : 'Sold (Owner Active)';
+    if (creatorPct >= 5) devStatus = `Holds ${creatorPct.toFixed(1)}%`;
+    else if (creatorPct >= 0.2) devStatus = `Holds ${creatorPct.toFixed(2)}%`;
+
+    const risks = [];
+    if (isHoneypot) risks.push({ name: 'Honeypot detected', level: 'danger', value: 'Cannot sell' });
+    if (sellTax > 0 || buyTax > 0) risks.push({ name: 'Trade Tax', level: (sellTax > 5 || buyTax > 5) ? 'danger' : 'warn', value: `${buyTax}% / ${sellTax}%` });
+    if (isMintable) risks.push({ name: 'Mintable contract', level: 'danger', value: 'Owner can mint' });
+    if (isProxy) risks.push({ name: 'Proxy contract', level: 'danger', value: 'Upgradeable' });
+    if (isBlacklisted) risks.push({ name: 'Blacklist function', level: 'danger', value: 'Can block wallets' });
+    if (hiddenOwner) risks.push({ name: 'Hidden owner', level: 'warn', value: 'Yes' });
+    if (canTakeBack) risks.push({ name: 'Can reclaim ownership', level: 'warn', value: 'Yes' });
+    if (!openSource) risks.push({ name: 'Unverified contract', level: 'warn', value: 'Not open-source' });
+
+    return {
+      chain: 'bsc',
+      mintAuthority: isMintable ? 'mintable' : null,
+      freezeAuthority: isBlacklisted ? 'blacklist' : null,
+      isHoneypot,
+      buyTax,
+      sellTax,
+      isMintable,
+      isProxy,
+      isBlacklisted,
+      openSource,
+      ownerRenounced,
+      totalHolders,
+      top10Pct,
+      creator: gp?.creator_address || null,
+      creatorPct,
+      devStatus,
+      insidersCount: 0,
+      scoreNorm: isHoneypot ? 100 : Math.min(100, Math.round(sellTax * 3 + (isMintable ? 30 : 0) + (isProxy ? 25 : 0))),
+      risks
+    };
+  });
+}
+
+async function getTokenSecurityReport(mint, chain = 'solana') {
+  return normalizeChain(chain) === 'bsc'
+    ? getBscSecurityReport(mint)
+    : getRugCheckReport(mint);
+}
+
+// --- Helius Enhanced API (Solana Optional Free Key for Deep Wallet Audit & Live Tracking) ---
 
 async function getHeliusWalletSwaps(wallet, apiKey, limit = 80) {
   if (!wallet || !apiKey) return [];
@@ -228,10 +384,13 @@ async function getHeliusWalletFunding(wallet, apiKey) {
 module.exports = {
   getDexCandidateMints,
   getDexTokensBatch,
+  getGeckoPools,
   getGeckoSolanaPools,
   getGeckoOhlcv,
   getGeckoPoolTrades,
   getRugCheckReport,
+  getBscSecurityReport,
+  getTokenSecurityReport,
   getHeliusWalletSwaps,
   getHeliusWalletFunding
 };
