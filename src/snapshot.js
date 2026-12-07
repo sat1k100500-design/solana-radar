@@ -35,7 +35,7 @@ function buildFullSnapshot() {
     settings: {
       ...s,
       heliusConfigured: Boolean(s.heliusApiKey),
-      heliusApiKey: s.heliusApiKey ? `${s.heliusApiKey.slice(0, 4)}••••${s.heliusApiKey.slice(-4)}` : ''
+      heliusApiKey: ''
     },
     logs: getLogs(50),
     snapshotAt: Date.now()
