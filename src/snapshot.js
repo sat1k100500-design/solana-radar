@@ -4,11 +4,18 @@ const { db, getSettings, getLogs } = require('./db');
 const { getRadarSignals } = require('./scanner');
 const { getWalletStatsAndList } = require('./walletEngine');
 const { getJournalSummary } = require('./journal');
+const { PURGED_MINTS, normalizeAddress, normalizeChain } = require('./config');
 
 const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
 const SNAPSHOT_JSON_PATH = path.join(__dirname, '..', 'public', 'snapshot.json');
 const MARKER_START = '<!--SNAP_START-->';
 const MARKER_END = '<!--SNAP_END-->';
+
+function isPurgedMint(mint) {
+  if (!mint) return false;
+  const s = String(mint).trim();
+  return PURGED_MINTS.has(s) || PURGED_MINTS.has(s.toLowerCase());
+}
 
 function buildChainSlice(chain) {
   return {
@@ -43,17 +50,109 @@ function buildFullSnapshot() {
   };
 }
 
+function computeVerdictFromStats(maxX, maxDdPct, prevVerdict) {
+  const isRug = maxDdPct <= -90 || String(prevVerdict || '').includes('RUG');
+  if (isRug) {
+    if (maxX >= 3) return '3x → RUG';
+    if (maxX >= 2) return '2x → RUG';
+    return 'RUG -90%';
+  }
+  if (maxX >= 3) return '3x+ HIT';
+  if (maxX >= 2) return '2x HIT';
+  return prevVerdict || 'ACTIVE';
+}
+
 /**
- * Restores signal_journal, signals, wallets, and favorites from public/snapshot.json
- * into SQLite when running on a fresh CI runner (e.g., first GitHub Actions run or expired cache).
+ * Deduplicates signal_journal rows sharing the same (chain, normalized mint)
+ * by folding all peak/min/favorite stats monotonically into the earliest row.
+ */
+function deduplicateJournalRows() {
+  const rows = db.prepare('SELECT * FROM signal_journal ORDER BY created_at ASC, id ASC').all();
+  const byKey = new Map();
+  let deduped = 0;
+
+  const upd = db.prepare(`
+    UPDATE signal_journal SET
+      symbol = ?, stream = ?, stream_label = ?, score = ?,
+      entry_mcap = ?, entry_price = ?, current_mcap = ?,
+      peak_mcap = ?, min_mcap = ?, max_x = ?, max_dd_pct = ?,
+      smart_count = ?, is_favorite = ?, factors_json = ?,
+      verdict = ?, updated_at = ?, closed_at = ?
+    WHERE id = ?
+  `);
+  const del = db.prepare('DELETE FROM signal_journal WHERE id = ?');
+
+  for (const row of rows) {
+    const chain = normalizeChain(row.chain || 'solana');
+    const normMint = normalizeAddress(row.mint, chain);
+    if (isPurgedMint(normMint)) {
+      del.run(row.id);
+      deduped++;
+      continue;
+    }
+    const key = `${chain}:${normMint}`;
+    const keep = byKey.get(key);
+    if (!keep) {
+      byKey.set(key, { ...row, chain, normMint });
+      continue;
+    }
+
+    const entryMcap = keep.entry_mcap > 0 ? keep.entry_mcap : Number(row.entry_mcap || 0);
+    const entryPrice = keep.entry_price > 0 ? keep.entry_price : Number(row.entry_price || 0);
+    const peakMcap = Math.max(Number(keep.peak_mcap || 0), Number(row.peak_mcap || 0), entryMcap);
+    const minCandidates = [Number(keep.min_mcap || 0), Number(row.min_mcap || 0)].filter((v) => v > 0);
+    const minMcap = minCandidates.length ? Math.min(...minCandidates) : entryMcap;
+    const rawMaxX = entryMcap > 0 ? peakMcap / entryMcap : 1;
+    const maxX = Number(Math.max(Number(keep.max_x || 1), Number(row.max_x || 1), rawMaxX).toFixed(2));
+    const rawDd = entryMcap > 0 && minMcap > 0 ? ((minMcap - entryMcap) / entryMcap) * 100 : 0;
+    const maxDdPct = Number(Math.min(Number(keep.max_dd_pct || 0), Number(row.max_dd_pct || 0), rawDd).toFixed(1));
+    const newer = Number(row.updated_at || 0) >= Number(keep.updated_at || 0) ? row : keep;
+    const currentMcap = Number(newer.current_mcap || keep.current_mcap || entryMcap);
+    const updatedAt = Math.max(Number(keep.updated_at || 0), Number(row.updated_at || 0));
+    const closedAt = (keep.closed_at && row.closed_at) ? Math.min(keep.closed_at, row.closed_at) : null;
+    const isFav = Number(keep.is_favorite || 0) || Number(row.is_favorite || 0) ? 1 : 0;
+    const smartCount = Math.max(Number(keep.smart_count || 0), Number(row.smart_count || 0));
+    const score = Math.max(Number(keep.score || 0), Number(row.score || 0));
+    const verdict = computeVerdictFromStats(maxX, maxDdPct, newer.verdict || keep.verdict);
+
+    keep.symbol = keep.symbol || row.symbol;
+    keep.stream = keep.stream || row.stream;
+    keep.stream_label = keep.stream_label || row.stream_label;
+    keep.score = score;
+    keep.entry_mcap = entryMcap;
+    keep.entry_price = entryPrice;
+    keep.current_mcap = currentMcap;
+    keep.peak_mcap = peakMcap;
+    keep.min_mcap = minMcap;
+    keep.max_x = maxX;
+    keep.max_dd_pct = maxDdPct;
+    keep.smart_count = smartCount;
+    keep.is_favorite = isFav;
+    keep.verdict = verdict;
+    keep.updated_at = updatedAt;
+    keep.closed_at = closedAt;
+
+    upd.run(
+      keep.symbol, keep.stream, keep.stream_label, keep.score,
+      keep.entry_mcap, keep.entry_price, keep.current_mcap,
+      keep.peak_mcap, keep.min_mcap, keep.max_x, keep.max_dd_pct,
+      keep.smart_count, keep.is_favorite, keep.factors_json || row.factors_json || '{}',
+      keep.verdict, keep.updated_at, keep.closed_at, keep.id
+    );
+    del.run(row.id);
+    deduped++;
+  }
+
+  return deduped;
+}
+
+/**
+ * Restores and monotonically merges signal_journal, signals, wallets, and favorites
+ * from public/snapshot.json into SQLite. Runs safely on both fresh CI runners AND
+ * already-populated databases so peak history / wallets can never regress.
  */
 function hydrateDbFromSnapshot() {
   if (!fs.existsSync(SNAPSHOT_JSON_PATH)) return { restored: false, reason: 'no snapshot.json' };
-  const existingJournal = db.prepare('SELECT COUNT(*) AS c FROM signal_journal').get().c;
-  const existingWallets = db.prepare('SELECT COUNT(*) AS c FROM wallets').get().c;
-  if (existingJournal > 0 || existingWallets > 0) {
-    return { restored: false, reason: 'db already populated' };
-  }
 
   let snap = null;
   try {
@@ -62,12 +161,32 @@ function hydrateDbFromSnapshot() {
     return { restored: false, reason: 'invalid json' };
   }
 
+  // First clean up any existing duplicates or purged rows in SQLite
+  const preDedup = deduplicateJournalRows();
+
+  const existingByKey = new Map();
+  for (const row of db.prepare('SELECT * FROM signal_journal ORDER BY created_at ASC, id ASC').all()) {
+    const c = normalizeChain(row.chain || 'solana');
+    const nm = normalizeAddress(row.mint, c);
+    const key = `${c}:${nm}`;
+    if (!existingByKey.has(key)) existingByKey.set(key, row);
+  }
+
   const insJournal = db.prepare(`
     INSERT INTO signal_journal (
       mint, symbol, stream, stream_label, score, entry_mcap, entry_price,
       current_mcap, peak_mcap, min_mcap, max_x, max_dd_pct, smart_count,
       is_favorite, factors_json, verdict, created_at, updated_at, closed_at, chain
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const updJournal = db.prepare(`
+    UPDATE signal_journal SET
+      entry_mcap = ?, entry_price = ?, current_mcap = ?,
+      peak_mcap = ?, min_mcap = ?, max_x = ?, max_dd_pct = ?,
+      smart_count = ?, is_favorite = ?, verdict = ?,
+      created_at = ?, updated_at = ?
+    WHERE id = ?
   `);
 
   const insSignal = db.prepare(`
@@ -93,32 +212,120 @@ function hydrateDbFromSnapshot() {
 
   const insFav = db.prepare('INSERT OR IGNORE INTO favorites (mint, symbol, created_at, chain) VALUES (?, ?, ?, ?)');
 
-  let jCount = 0;
+  let jInserted = 0;
+  let jMerged = 0;
   let sCount = 0;
   let wCount = 0;
   const now = Date.now();
   const chains = snap.chains || { solana: snap };
 
-  for (const [chainName, slice] of Object.entries(chains)) {
+  for (const [rawChain, slice] of Object.entries(chains)) {
     if (!slice) continue;
+    const chainName = normalizeChain(rawChain);
+
     for (const e of slice.journal?.entries || []) {
-      insJournal.run(
-        e.mint, e.symbol || '', e.stream || '', e.stream_label || '', Number(e.score || 0),
-        Number(e.entry_mcap || 0), Number(e.entry_price || 0),
-        Number(e.current_mcap || e.entry_mcap || 0),
-        Number(e.peak_mcap || e.entry_mcap || 0),
-        Number(e.min_mcap || e.entry_mcap || 0),
-        Number(e.max_x || 1), Number(e.max_dd_pct || 0), Number(e.smart_count || 0),
-        Number(e.is_favorite || 0), JSON.stringify(e.factors || {}),
-        e.verdict || 'ACTIVE', Number(e.created_at || now), Number(e.updated_at || now),
-        e.closed_at || null, chainName
-      );
-      jCount++;
+      const normMint = normalizeAddress(e.mint, chainName);
+      if (!normMint || isPurgedMint(normMint)) continue;
+
+      const key = `${chainName}:${normMint}`;
+      const existing = existingByKey.get(key);
+      if (!existing) {
+        const entryMcap = Number(e.entry_mcap || 0);
+        const peakMcap = Math.max(Number(e.peak_mcap || 0), entryMcap);
+        const minMcap = Number(e.min_mcap || entryMcap || 0);
+        const maxX = Number(Math.max(Number(e.max_x || 1), entryMcap > 0 ? peakMcap / entryMcap : 1).toFixed(2));
+        const maxDdPct = Number(e.max_dd_pct || 0);
+        const res = insJournal.run(
+          normMint, e.symbol || '', e.stream || '', e.stream_label || '', Number(e.score || 0),
+          entryMcap, Number(e.entry_price || 0),
+          Number(e.current_mcap || entryMcap || 0),
+          peakMcap, minMcap, maxX, maxDdPct, Number(e.smart_count || 0),
+          Number(e.is_favorite || 0), JSON.stringify(e.factors || {}),
+          computeVerdictFromStats(maxX, maxDdPct, e.verdict || 'ACTIVE'),
+          Number(e.created_at || now), Number(e.updated_at || now),
+          e.closed_at || null, chainName
+        );
+        existingByKey.set(key, {
+          id: Number(res.lastInsertRowid),
+          mint: normMint,
+          entry_mcap: entryMcap,
+          entry_price: Number(e.entry_price || 0),
+          current_mcap: Number(e.current_mcap || entryMcap || 0),
+          peak_mcap: peakMcap,
+          min_mcap: minMcap,
+          max_x: maxX,
+          max_dd_pct: maxDdPct,
+          smart_count: Number(e.smart_count || 0),
+          is_favorite: Number(e.is_favorite || 0),
+          verdict: computeVerdictFromStats(maxX, maxDdPct, e.verdict || 'ACTIVE'),
+          created_at: Number(e.created_at || now),
+          updated_at: Number(e.updated_at || now)
+        });
+        jInserted++;
+      } else {
+        const eCreated = Number(e.created_at || now);
+        const exCreated = Number(existing.created_at || now);
+        const earliestIsSnap = eCreated > 0 && (exCreated <= 0 || eCreated < exCreated);
+        const entryMcap = earliestIsSnap
+          ? (Number(e.entry_mcap || 0) || Number(existing.entry_mcap || 0))
+          : (Number(existing.entry_mcap || 0) || Number(e.entry_mcap || 0));
+        const entryPrice = earliestIsSnap
+          ? (Number(e.entry_price || 0) || Number(existing.entry_price || 0))
+          : (Number(existing.entry_price || 0) || Number(e.entry_price || 0));
+        const createdAt = Math.min(eCreated || now, exCreated || now);
+        const peakMcap = Math.max(Number(existing.peak_mcap || 0), Number(e.peak_mcap || 0), entryMcap);
+        const minCands = [Number(existing.min_mcap || 0), Number(e.min_mcap || 0)].filter((v) => v > 0);
+        const minMcap = minCands.length ? Math.min(...minCands) : entryMcap;
+        const rawMaxX = entryMcap > 0 ? peakMcap / entryMcap : 1;
+        const maxX = Number(Math.max(Number(existing.max_x || 1), Number(e.max_x || 1), rawMaxX).toFixed(2));
+        const rawDd = entryMcap > 0 && minMcap > 0 ? ((minMcap - entryMcap) / entryMcap) * 100 : 0;
+        const maxDdPct = Number(Math.min(Number(existing.max_dd_pct || 0), Number(e.max_dd_pct || 0), rawDd).toFixed(1));
+        const snapNewer = Number(e.updated_at || 0) > Number(existing.updated_at || 0);
+        const currentMcap = snapNewer
+          ? (Number(e.current_mcap || 0) || Number(existing.current_mcap || 0))
+          : (Number(existing.current_mcap || 0) || Number(e.current_mcap || 0));
+        const updatedAt = Math.max(Number(existing.updated_at || 0), Number(e.updated_at || 0));
+        const smartCount = Math.max(Number(existing.smart_count || 0), Number(e.smart_count || 0));
+        const isFav = Number(existing.is_favorite || 0) || Number(e.is_favorite || 0) ? 1 : 0;
+        const verdict = computeVerdictFromStats(maxX, maxDdPct, snapNewer ? e.verdict : existing.verdict);
+
+        if (
+          peakMcap > Number(existing.peak_mcap || 0) ||
+          maxX > Number(existing.max_x || 1) ||
+          entryMcap !== Number(existing.entry_mcap || 0) ||
+          isFav !== Number(existing.is_favorite || 0) ||
+          verdict !== existing.verdict
+        ) {
+          updJournal.run(
+            entryMcap, entryPrice, currentMcap, peakMcap, minMcap, maxX, maxDdPct,
+            smartCount, isFav, verdict, createdAt, updatedAt, existing.id
+          );
+          existing.entry_mcap = entryMcap;
+          existing.entry_price = entryPrice;
+          existing.current_mcap = currentMcap;
+          existing.peak_mcap = peakMcap;
+          existing.min_mcap = minMcap;
+          existing.max_x = maxX;
+          existing.max_dd_pct = maxDdPct;
+          existing.smart_count = smartCount;
+          existing.is_favorite = isFav;
+          existing.verdict = verdict;
+          existing.created_at = createdAt;
+          existing.updated_at = updatedAt;
+          jMerged++;
+        }
+      }
     }
+
     for (const m of slice.journal?.favoriteMints || []) {
-      insFav.run(m, '', now, chainName);
+      const nm = normalizeAddress(m, chainName);
+      if (!nm || isPurgedMint(nm)) continue;
+      insFav.run(nm, '', now, chainName);
     }
+
     for (const s of slice.radar?.signals || []) {
+      const nm = normalizeAddress(s.mint, chainName);
+      if (!nm || isPurgedMint(nm)) continue;
       const payload = {
         pillars: s.pillars || [],
         walletsInside: s.walletsInside || [],
@@ -127,8 +334,8 @@ function hydrateDbFromSnapshot() {
         security: s.security || null,
         dexUrl: s.dexUrl || ''
       };
-      insSignal.run(
-        s.mint, s.pool_address || '', s.symbol || '', s.name || s.symbol || '', s.dex_id || '',
+      const info = insSignal.run(
+        nm, s.pool_address || '', s.symbol || '', s.name || s.symbol || '', s.dex_id || '',
         s.stream || '', s.stream_label || '', Number(s.score || 0),
         Number(s.mcap || 0), Number(s.ath_mcap || s.mcap || 0), Number(s.drawdown_pct || 0),
         Number(s.liquidity || 0), Number(s.volume_5m || 0), Number(s.volume_1h || 0), Number(s.volume_24h || 0),
@@ -142,11 +349,14 @@ function hydrateDbFromSnapshot() {
         s.status || 'ACTIVE', s.reject_reason || null, JSON.stringify(payload),
         Number(s.first_seen_at || now), Number(s.updated_at || now), chainName
       );
-      sCount++;
+      if (info.changes > 0) sCount++;
     }
+
     for (const w of slice.wallets?.list || []) {
-      insWallet.run(
-        w.address, w.label || '', w.role || 'Mid-Cap Trader', w.tier || 'WATCH', w.source || 'gecko',
+      const addr = normalizeAddress(w.address, chainName);
+      if (!addr) continue;
+      const info = insWallet.run(
+        addr, w.label || '', w.role || 'Mid-Cap Trader', w.tier || 'WATCH', w.source || 'gecko',
         w.winrate ?? null, w.median_x ?? null, w.avg_hold_min ?? null,
         w.avg_bet_sol ?? null, w.trades_per_day ?? null, w.pnl_sol ?? null,
         Number(w.tokens_hit || 0), Number(w.total_buy_usd || 0), Number(w.total_sell_usd || 0),
@@ -154,11 +364,11 @@ function hydrateDbFromSnapshot() {
         w.last_token_symbol || '', w.last_token_mint || '',
         Number(w.last_seen_at || now), w.audited_at ?? null, Number(w.created_at || now), chainName
       );
-      wCount++;
+      if (info.changes > 0) wCount++;
     }
   }
 
-  return { restored: true, jCount, sCount, wCount };
+  return { restored: true, preDedup, jInserted, jMerged, sCount, wCount };
 }
 
 /**

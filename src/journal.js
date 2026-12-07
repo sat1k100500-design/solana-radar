@@ -9,7 +9,8 @@ const { getDexTokensBatch, getGeckoOhlcv } = require('./providers');
 function recordSignalToJournal(sig) {
   const c = normalizeChain(sig.chain);
   const mint = normalizeAddress(sig.mint, c);
-  const cooldownCutoff = Date.now() - 12 * 3600 * 1000;
+  if (PURGED_MINTS.has(mint) || PURGED_MINTS.has(String(mint).toLowerCase())) return false;
+  const cooldownCutoff = Date.now() - 48 * 3600 * 1000;
   const isFav = db.prepare("SELECT 1 FROM favorites WHERE mint = ? AND COALESCE(chain, 'solana') = ?").get(mint, c)
     ? 1
     : (sig.isFavorite ? 1 : 0);
@@ -220,8 +221,8 @@ async function updateJournalOutcomes(chainFilter = null) {
         }
       }
 
-      const maxX = Number((peakMcap / entry).toFixed(2));
-      const maxDdPct = Number((((minMcap - entry) / entry) * 100).toFixed(1));
+      const maxX = Math.max(Number(row.max_x || 1), Number((peakMcap / entry).toFixed(2)));
+      const maxDdPct = Math.min(Number(row.max_dd_pct || 0), Number((((minMcap - entry) / entry) * 100).toFixed(1)));
 
       const curDdPct = ((curMcap - entry) / entry) * 100;
       const isRugged = curDdPct <= -90 || maxDdPct <= -90 || (pair && Number(pair.liquidity?.usd || 0) < 500 && curMcap <= entry * 0.25);
@@ -322,6 +323,8 @@ function getJournalSummary(chain = 'solana') {
   const c = normalizeChain(chain);
   const cutoff14d = Date.now() - 14 * 24 * 3600 * 1000;
   const favSet = new Set(getFavoriteMints(c));
+  const poolRows = db.prepare("SELECT mint, pool_address FROM signals WHERE COALESCE(chain, 'solana') = ? AND pool_address != ''").all(c);
+  const poolByMint = new Map(poolRows.map((p) => [normalizeAddress(p.mint, c), p.pool_address]));
   const rows = db.prepare(`
     SELECT * FROM signal_journal
     WHERE COALESCE(chain, 'solana') = ? AND created_at >= ?
@@ -337,6 +340,7 @@ function getJournalSummary(chain = 'solana') {
     return {
       ...r,
       chain: c,
+      pool_address: poolByMint.get(normalizeAddress(r.mint, c)) || '',
       verdict,
       is_rugged: rugged ? 1 : 0,
       is_favorite: favSet.has(r.mint) ? 1 : Number(r.is_favorite || 0),
