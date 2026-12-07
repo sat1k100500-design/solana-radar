@@ -75,6 +75,11 @@ const CHAIN_META = {
   }
 };
 
+// Explicitly purged dangerous / scam contracts (never shown in radar or journal history)
+const PURGED_MINTS = new Set([
+  '0xc85f17725c6aa68a873339ee07d01d020af27777' // ALM (BSC): hidden_owner + owner_change_balance
+]);
+
 function normalizeChain(chain) {
   const c = String(chain || '').toLowerCase().trim();
   return c === 'bsc' || c === 'bnb' ? 'bsc' : 'solana';
@@ -87,8 +92,10 @@ function normalizeAddress(addr, chain = 'solana') {
 
 function isBlacklistedMint(addr, chain = 'solana') {
   if (!addr) return true;
+  const low = String(addr).toLowerCase();
+  if (PURGED_MINTS.has(low) || PURGED_MINTS.has(addr)) return true;
   const c = normalizeChain(chain);
-  return c === 'bsc' ? BSC_BLACKLIST_MINTS.has(addr.toLowerCase()) : BLACKLIST_MINTS.has(addr);
+  return c === 'bsc' ? BSC_BLACKLIST_MINTS.has(low) : BLACKLIST_MINTS.has(addr);
 }
 
 // Known major CEX hot wallets on Solana for Fresh CEX funding detection
@@ -113,6 +120,7 @@ module.exports = {
   DEFAULT_SETTINGS,
   BLACKLIST_MINTS,
   BSC_BLACKLIST_MINTS,
+  PURGED_MINTS,
   CHAIN_META,
   normalizeChain,
   normalizeAddress,

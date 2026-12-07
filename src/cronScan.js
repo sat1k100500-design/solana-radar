@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { getSettings, addLog } = require('./db');
 const { runMarketScan } = require('./scanner');
-const { updateJournalOutcomes } = require('./journal');
+const { updateJournalOutcomes, purgeDangerousJournalEntries } = require('./journal');
 const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
 const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
 
@@ -17,6 +17,8 @@ async function main() {
 
   const hydrated = hydrateDbFromSnapshot();
   console.log('[cron] DB hydrate:', JSON.stringify(hydrated));
+  const purged = purgeDangerousJournalEntries();
+  if (purged > 0) console.log('[cron] Purged dangerous journal entries:', purged);
 
   const settings = getSettings();
   const hasHelius = Boolean(settings.heliusApiKey);

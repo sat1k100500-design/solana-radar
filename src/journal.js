@@ -1,5 +1,5 @@
 const { db, addLog } = require('./db');
-const { CHAIN_META, normalizeChain, normalizeAddress } = require('./config');
+const { CHAIN_META, PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
 const { getDexTokensBatch, getGeckoOhlcv } = require('./providers');
 
 /**
@@ -393,10 +393,41 @@ function getJournalSummary(chain = 'solana') {
   };
 }
 
+/**
+ * Remove explicitly purged scam tokens and tokens rejected for critical contract backdoors
+ * (owner_change_balance, hidden_owner, honeypot, pausable, etc.) from journal history & favorites.
+ */
+function purgeDangerousJournalEntries() {
+  let removed = 0;
+  for (const m of PURGED_MINTS) {
+    removed += db.prepare('DELETE FROM signal_journal WHERE LOWER(mint) = LOWER(?)').run(m).changes;
+    db.prepare('DELETE FROM signals WHERE LOWER(mint) = LOWER(?)').run(m);
+    db.prepare('DELETE FROM favorites WHERE LOWER(mint) = LOWER(?)').run(m);
+    db.prepare('DELETE FROM wallet_trades WHERE LOWER(mint) = LOWER(?)').run(m);
+    db.prepare("DELETE FROM wallets WHERE is_manual = 0 AND audited_at IS NULL AND tokens_hit <= 1 AND LOWER(COALESCE(last_token_mint, '')) = LOWER(?)").run(m);
+    db.prepare("UPDATE wallets SET last_token_mint = '', last_token_symbol = '' WHERE LOWER(COALESCE(last_token_mint, '')) = LOWER(?)").run(m);
+  }
+  const dangerRows = db.prepare(`
+    SELECT mint FROM signals
+    WHERE status = 'REJECTED' AND (
+      reject_reason LIKE '%Owner может менять балансы%' OR
+      reject_reason LIKE '%Скрытый владелец%' OR
+      reject_reason LIKE '%Honeypot%' OR
+      reject_reason LIKE '%Торги можно поставить на паузу%' OR
+      reject_reason LIKE '%Нельзя продать 100%'
+    )
+  `).all();
+  for (const r of dangerRows) {
+    removed += db.prepare('DELETE FROM signal_journal WHERE LOWER(mint) = LOWER(?)').run(r.mint).changes;
+  }
+  return removed;
+}
+
 module.exports = {
   recordSignalToJournal,
   toggleFavorite,
   getFavoriteMints,
   updateJournalOutcomes,
+  purgeDangerousJournalEntries,
   getJournalSummary
 };
