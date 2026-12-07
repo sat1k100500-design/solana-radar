@@ -163,11 +163,19 @@ async function updateJournalOutcomes(chainFilter = null) {
       const maxX = Number((peakMcap / entry).toFixed(2));
       const maxDdPct = Number((((minMcap - entry) / entry) * 100).toFixed(1));
 
+      const curDdPct = ((curMcap - entry) / entry) * 100;
+      const isRugged = curDdPct <= -90 || maxDdPct <= -90 || (pair && Number(pair.liquidity?.usd || 0) < 500 && curMcap <= entry * 0.25);
+
       const expired = (now - row.created_at) >= maxAgeMs;
       let verdict = row.verdict || 'ACTIVE';
       let closedAt = null;
 
-      if (maxX >= 3.0) {
+      if (isRugged) {
+        if (maxX >= 3.0) verdict = '3x → RUG';
+        else if (maxX >= 2.0) verdict = '2x → RUG';
+        else verdict = 'RUG -90%';
+        if (expired) closedAt = now;
+      } else if (maxX >= 3.0) {
         verdict = '3x+ HIT';
         if (expired) closedAt = now;
       } else if (maxX >= 2.0) {
@@ -187,6 +195,15 @@ async function updateJournalOutcomes(chainFilter = null) {
   }
 
   return updated;
+}
+
+function isRugEntry(e) {
+  if (!e) return false;
+  if (String(e.verdict || '').includes('RUG')) return true;
+  if (Number(e.max_dd_pct || 0) <= -90) return true;
+  const entry = Number(e.entry_mcap || 0);
+  const cur = Number(e.current_mcap || 0);
+  return entry > 0 && cur > 0 && cur <= entry * 0.10;
 }
 
 function computeFactorAttribution(entries, chain = 'solana') {
@@ -212,6 +229,7 @@ function computeFactorAttribution(entries, chain = 'solana') {
     const total = matched.length;
     const hit2x = matched.filter((e) => Number(e.max_x || 1) >= 2.0).length;
     const hit3x = matched.filter((e) => Number(e.max_x || 1) >= 3.0).length;
+    const rugs = matched.filter(isRugEntry).length;
     const xs = matched.map((e) => Number(e.max_x || 1)).sort((a, b) => a - b);
     const med = xs.length ? xs[Math.floor(xs.length / 2)] : 0;
     const avg = xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
@@ -221,6 +239,7 @@ function computeFactorAttribution(entries, chain = 'solana') {
       total,
       pct2x: total ? Math.round((hit2x / total) * 100) : 0,
       pct3x: total ? Math.round((hit3x / total) * 100) : 0,
+      pctRug: total ? Math.round((rugs / total) * 100) : 0,
       medianX: Number(med.toFixed(2)),
       avgX: Number(avg.toFixed(2))
     };
@@ -238,9 +257,16 @@ function getJournalSummary(chain = 'solana') {
   `).all(c, cutoff14d).map((r) => {
     let factors = {};
     try { factors = JSON.parse(r.factors_json || '{}'); } catch {}
+    const rugged = isRugEntry(r);
+    let verdict = r.verdict || 'ACTIVE';
+    if (rugged && !String(verdict).includes('RUG')) {
+      verdict = Number(r.max_x || 1) >= 3 ? '3x → RUG' : Number(r.max_x || 1) >= 2 ? '2x → RUG' : 'RUG -90%';
+    }
     return {
       ...r,
       chain: c,
+      verdict,
+      is_rugged: rugged ? 1 : 0,
       is_favorite: favSet.has(r.mint) ? 1 : Number(r.is_favorite || 0),
       factors,
       factors_json: undefined
@@ -250,10 +276,11 @@ function getJournalSummary(chain = 'solana') {
   const byStream = {};
   for (const r of rows) {
     const key = r.stream_label || r.stream || 'Other';
-    if (!byStream[key]) byStream[key] = { label: key, total: 0, hit3x: 0, hit2x: 0, maxXs: [] };
+    if (!byStream[key]) byStream[key] = { label: key, total: 0, hit3x: 0, hit2x: 0, rugs: 0, maxXs: [] };
     byStream[key].total++;
     if (r.max_x >= 3.0) byStream[key].hit3x++;
     if (r.max_x >= 2.0) byStream[key].hit2x++;
+    if (r.is_rugged) byStream[key].rugs++;
     byStream[key].maxXs.push(Number(r.max_x || 1));
   }
 
@@ -265,6 +292,7 @@ function getJournalSummary(chain = 'solana') {
       total: s.total,
       pct3x: s.total ? Math.round((s.hit3x / s.total) * 100) : 0,
       pct2x: s.total ? Math.round((s.hit2x / s.total) * 100) : 0,
+      pctRug: s.total ? Math.round((s.rugs / s.total) * 100) : 0,
       medianX: Number(med.toFixed(2))
     };
   }).sort((a, b) => b.pct3x - a.pct3x);
@@ -272,12 +300,15 @@ function getJournalSummary(chain = 'solana') {
   const total = rows.length;
   const hit3xTotal = rows.filter((r) => r.max_x >= 3.0).length;
   const hit2xTotal = rows.filter((r) => r.max_x >= 2.0).length;
+  const rugCount = rows.filter((r) => r.is_rugged).length;
 
   return {
     chain: c,
     total,
     favoritesCount: favSet.size,
     favoriteMints: [...favSet],
+    rugCount,
+    rugPct: total ? Math.round((rugCount / total) * 100) : 0,
     hit3xPct: total ? Math.round((hit3xTotal / total) * 100) : 0,
     hit2xPct: total ? Math.round((hit2xTotal / total) * 100) : 0,
     streamStats,
