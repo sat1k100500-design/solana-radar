@@ -150,8 +150,10 @@ function recordOrganicTrades(tokenMeta, analyzed, chain = 'solana') {
 }
 
 /**
- * Rebuild wallet scores & tiers from accumulated cross-token trades (keyless discovery)
- * while preserving Helius-audited stats and manual wallets.
+ * Rebuild wallet scores & tiers from accumulated cross-token trades (keyless discovery),
+ * cross-referenced against our own signal_journal 2x+/3x+/RUG outcomes so Tier-S/A
+ * reflects proven early winners (not just high-frequency apers).
+ * Preserves Helius-audited stats and manual wallets.
  */
 function recalculateKeylessWallets(chain = 'solana') {
   const c = normalizeChain(chain);
@@ -167,8 +169,8 @@ function recalculateKeylessWallets(chain = 'solana') {
       SUM(CASE WHEN wt.kind = 'sell' THEN 1 ELSE 0 END) AS sell_cnt,
       AVG(CASE WHEN wt.kind = 'buy' THEN wt.usd_value END) AS avg_buy_usd,
       MAX(wt.ts) AS last_ts,
-      (SELECT symbol FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND w2.chain = ? AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_sym,
-      (SELECT mint FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND w2.chain = ? AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_mint
+      (SELECT symbol FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND COALESCE(w2.chain, 'solana') = ? AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_sym,
+      (SELECT mint FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND COALESCE(w2.chain, 'solana') = ? AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_mint
     FROM wallet_trades wt
     WHERE wt.ts >= ? AND COALESCE(wt.chain, 'solana') = ?
     GROUP BY wt.wallet
@@ -177,11 +179,39 @@ function recalculateKeylessWallets(chain = 'solana') {
     LIMIT 350
   `).all(c, c, cutoff, c);
 
+  // Load journal outcomes for this chain to score wallets by actual 2x+/3x+/RUG performance
+  const journalRows = db.prepare(`
+    SELECT mint, entry_mcap, peak_mcap, current_mcap, max_x, max_dd_pct, verdict
+    FROM signal_journal
+    WHERE COALESCE(chain, 'solana') = ?
+  `).all(c);
+  const journalByMint = new Map();
+  for (const jr of journalRows) {
+    const m = normalizeAddress(jr.mint, c);
+    const prev = journalByMint.get(m);
+    if (!prev || Number(jr.peak_mcap || 0) > Number(prev.peak_mcap || 0)) {
+      journalByMint.set(m, jr);
+    }
+  }
+
+  // Earliest buy per (wallet, mint) so we know at what MCap the wallet entered
+  const buyRows = db.prepare(`
+    SELECT wallet, mint, MIN(mcap_at_trade) AS min_entry_mcap, SUM(usd_value) AS buy_usd
+    FROM wallet_trades
+    WHERE ts >= ? AND COALESCE(chain, 'solana') = ? AND kind = 'buy'
+    GROUP BY wallet, mint
+  `).all(c ? cutoff : cutoff, c);
+  const buysByWallet = new Map();
+  for (const br of buyRows) {
+    if (!buysByWallet.has(br.wallet)) buysByWallet.set(br.wallet, []);
+    buysByWallet.get(br.wallet).push(br);
+  }
+
   const upsert = db.prepare(`
     INSERT INTO wallets (
-      address, label, role, tier, source, avg_bet_sol, tokens_hit,
+      address, label, role, tier, source, winrate, median_x, avg_bet_sol, tokens_hit,
       total_buy_usd, total_sell_usd, score, last_token_symbol, last_token_mint, last_seen_at, created_at, chain
-    ) VALUES (?, ?, ?, ?, 'gecko', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, 'gecko', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(address) DO UPDATE SET
       tokens_hit = excluded.tokens_hit,
       total_buy_usd = excluded.total_buy_usd,
@@ -189,6 +219,8 @@ function recalculateKeylessWallets(chain = 'solana') {
       last_token_symbol = COALESCE(excluded.last_token_symbol, wallets.last_token_symbol),
       last_token_mint = COALESCE(excluded.last_token_mint, wallets.last_token_mint),
       last_seen_at = MAX(COALESCE(wallets.last_seen_at, 0), excluded.last_seen_at),
+      winrate = CASE WHEN wallets.audited_at IS NULL THEN excluded.winrate ELSE wallets.winrate END,
+      median_x = CASE WHEN wallets.audited_at IS NULL THEN excluded.median_x ELSE wallets.median_x END,
       avg_bet_sol = CASE WHEN wallets.audited_at IS NULL THEN excluded.avg_bet_sol ELSE wallets.avg_bet_sol END,
       score = CASE WHEN wallets.audited_at IS NULL THEN excluded.score ELSE wallets.score END,
       chain = COALESCE(wallets.chain, excluded.chain),
@@ -212,26 +244,64 @@ function recalculateKeylessWallets(chain = 'solana') {
     const totalBuy = Number(r.total_buy_usd || 0);
     const totalSell = Number(r.total_sell_usd || 0);
 
-    const multiTokenScore = Math.min(50, tokensHit * 18);
-    const sizeScore = Math.min(30, Math.log10(Math.max(100, avgBuy)) * 10);
-    const holdBias = totalBuy > totalSell ? 15 : 8;
-    const score = Math.min(99, Math.round(multiTokenScore + sizeScore + holdBias));
+    // Evaluate outcome attribution across all journal-tracked tokens this wallet bought
+    const wBuys = buysByWallet.get(r.wallet) || [];
+    let trackedCount = 0;
+    let hits2x = 0;
+    let hits3x = 0;
+    let rugs = 0;
+    const peakXs = [];
+
+    for (const b of wBuys) {
+      const jr = journalByMint.get(normalizeAddress(b.mint, c));
+      if (!jr) continue;
+      const refEntry = Number(b.min_entry_mcap || 0) > 0 ? Number(b.min_entry_mcap) : Number(jr.entry_mcap || 0);
+      const peak = Number(jr.peak_mcap || refEntry || 0);
+      if (!(refEntry > 0)) continue;
+
+      trackedCount++;
+      const achievedX = Math.max(1, peak / refEntry);
+      peakXs.push(achievedX);
+      const isRug = String(jr.verdict || '').includes('RUG') || Number(jr.max_dd_pct || 0) <= -90;
+      if (achievedX >= 3.0) { hits3x++; hits2x++; }
+      else if (achievedX >= 2.0) { hits2x++; }
+      else if (isRug) { rugs++; }
+    }
+
+    const winrate = trackedCount > 0 ? Number(((hits2x / trackedCount) * 100).toFixed(0)) : null;
+    const sortedXs = [...peakXs].sort((a, b) => a - b);
+    const medianX = sortedXs.length ? Number(sortedXs[Math.floor(sortedXs.length / 2)].toFixed(2)) : null;
 
     let tier = 'WATCH';
-    let role = 'Mid-Cap Buyer';
-    if (tokensHit >= 3 && avgBuy >= 250) {
+    let role = hits2x >= 1
+      ? `Early ${hits3x >= 1 ? '3x+' : '2x+'} Watch`
+      : tokensHit >= 2 ? 'Multi-Token Watch' : 'Mid-Cap Buyer';
+
+    if (hits2x >= 2 && (winrate ?? 0) >= 50 && hits2x > rugs) {
       tier = 'S';
-      role = 'Dip Buyer';
+      role = `Proven ${hits2x}×2x+`;
       promoted++;
-    } else if (tokensHit >= 2 && avgBuy >= 150) {
+    } else if (hits3x >= 1 && totalBuy >= 1000 && totalBuy >= totalSell && rugs === 0) {
       tier = 'A';
-      role = 'Accumulator';
+      role = 'Early 3x+ Conviction';
       promoted++;
-    } else if (avgBuy >= 1200) {
+    } else if (hits2x >= 1 && totalBuy >= 1500 && rugs === 0) {
       tier = 'A';
-      role = 'Whale Buyer';
+      role = `Early 2x+ Whale`;
       promoted++;
+    } else if (avgBuy >= 2500 && totalBuy > totalSell && rugs === 0) {
+      tier = 'A';
+      role = 'Clean Whale';
+      promoted++;
+    } else if (rugs >= 2 && hits2x === 0) {
+      tier = 'WATCH';
+      role = 'Rug Magnet';
     }
+
+    const outcomeScore = (hits2x * 28) + (hits3x * 16) - (rugs * 22);
+    const sizeScore = Math.min(25, Math.log10(Math.max(100, avgBuy)) * 8);
+    const holdBias = totalBuy > totalSell ? 12 : 5;
+    const score = Math.max(5, Math.min(99, Math.round(25 + outcomeScore + sizeScore + holdBias)));
 
     const short = c === 'bsc'
       ? `${r.wallet.slice(0, 6)}..${r.wallet.slice(-4)}`
@@ -242,6 +312,8 @@ function recalculateKeylessWallets(chain = 'solana') {
       `Trader ${short}`,
       role,
       tier,
+      winrate,
+      medianX,
       avgBetNative,
       tokensHit,
       Number(totalBuy.toFixed(1)),
@@ -517,12 +589,12 @@ function getTokenSmartActivity(mint, organicTrades, chain = 'solana') {
   const c = normalizeChain(chain);
   const meta = CHAIN_META[c];
 
-  // Only count wallets verified across 2+ tokens, manually added, or audited (no single-token circular bias!)
+  // Only count manually added, Helius-audited, outcome-proven 2x+ winners, or multi-token Tier S/A wallets
   const activeWallets = db.prepare(`
     SELECT address, label, role, tier, avg_bet_sol, winrate, median_x, is_manual, tokens_hit, audited_at
     FROM wallets
     WHERE COALESCE(chain, 'solana') = ? AND is_banned = 0 AND tier IN ('S', 'A', 'CEX')
-      AND (is_manual = 1 OR audited_at IS NOT NULL OR tokens_hit >= 2)
+      AND (is_manual = 1 OR audited_at IS NOT NULL OR COALESCE(median_x, 0) >= 2.0 OR tokens_hit >= 2)
   `).all(c);
 
   const walletMap = new Map(activeWallets.map((w) => [normalizeAddress(w.address, c), w]));

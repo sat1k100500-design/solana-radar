@@ -257,6 +257,10 @@ async function updateJournalOutcomes(chainFilter = null) {
       }
       updated++;
     }
+    try {
+      const { recalculateKeylessWallets } = require('./walletEngine');
+      recalculateKeylessWallets(c);
+    } catch {}
   }
 
   return updated;
