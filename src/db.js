@@ -179,6 +179,9 @@ function getSettings() {
       out[row.key] = row.value;
     }
   }
+  if (!out.heliusApiKey && process.env.HELIUS_API_KEY) {
+    out.heliusApiKey = String(process.env.HELIUS_API_KEY).trim();
+  }
   return out;
 }
 
