@@ -8,8 +8,9 @@ const SIGNAL_COOLDOWN_MS = 24 * 3600 * 1000;
 const MILESTONES = [2, 3, 5, 10];
 
 function getTgConfig() {
-  const token = String(process.env.TG_BOT_TOKEN || '').trim();
-  const chatId = String(process.env.TG_CHAT_ID || '').trim();
+  const rawToken = String(process.env.TG_BOT_TOKEN || '').trim().replace(/^['"]|['"]$/g, '');
+  const token = rawToken.replace(/^bot(?=\d+:)/i, '');
+  const chatId = String(process.env.TG_CHAT_ID || '').trim().replace(/^['"]|['"]$/g, '');
   const minScore = Number(process.env.TG_MIN_SCORE || 70);
   return {
     enabled: Boolean(token && chatId),
@@ -89,38 +90,72 @@ function hydrateTgAlertKeys(items) {
   return count;
 }
 
-async function sendTelegramMessage(text, replyMarkup = null) {
+async function tgApiCall(method, payload = null) {
   const cfg = getTgConfig();
-  if (!cfg.enabled) return { ok: false, reason: 'not_configured' };
+  if (!cfg.token) return { ok: false, reason: 'no_token' };
+  const url = `https://api.telegram.org/bot${cfg.token}/${method}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch(url, {
+      method: payload ? 'POST' : 'GET',
+      headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+      body: payload ? JSON.stringify(payload) : undefined,
+      signal: ctrl.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      return { ok: false, reason: data.description || `HTTP ${res.status}`, code: data.error_code || res.status };
+    }
+    return { ok: true, result: data.result };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'network_error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-  const url = `https://api.telegram.org/bot${cfg.token}/sendMessage`;
+async function sendTelegramMessage(text, replyMarkup = null, chatIdOverride = null) {
+  const cfg = getTgConfig();
+  const targetChat = chatIdOverride || cfg.chatId;
+  if (!cfg.token || !targetChat) return { ok: false, reason: 'not_configured' };
+
   const body = {
-    chat_id: cfg.chatId,
+    chat_id: targetChat,
     text,
     parse_mode: 'HTML',
     disable_web_page_preview: true
   };
   if (replyMarkup) body.reply_markup = replyMarkup;
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: ctrl.signal
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      return { ok: false, reason: data.description || `HTTP ${res.status}` };
-    }
-    return { ok: true, messageId: data.result?.message_id || null };
-  } catch (err) {
-    return { ok: false, reason: err?.message || 'network_error' };
-  } finally {
-    clearTimeout(timer);
+  const res = await tgApiCall('sendMessage', body);
+  if (!res.ok) return { ok: false, reason: res.reason, code: res.code };
+  return { ok: true, messageId: res.result?.message_id || null };
+}
+
+/**
+ * If TG_CHAT_ID fails with "chat not found", checks getUpdates to see if the owner
+ * already pressed /start in the bot so we can diagnose immediately (without leaking secrets).
+ */
+async function diagnoseTelegramFailure(sendRes) {
+  const me = await tgApiCall('getMe');
+  if (!me.ok) {
+    return `Invalid TG_BOT_TOKEN (${me.reason})`;
   }
+  const botUser = me.result?.username ? `@${me.result.username}` : 'bot';
+  const upd = await tgApiCall('getUpdates');
+  const chats = [];
+  if (upd.ok && Array.isArray(upd.result)) {
+    const seen = new Set();
+    for (const u of upd.result) {
+      const c = u.message?.chat || u.edited_message?.chat || u.my_chat_member?.chat;
+      if (c?.id && !seen.has(String(c.id))) {
+        seen.add(String(c.id));
+        chats.push({ id: String(c.id), type: c.type || 'private' });
+      }
+    }
+  }
+  return `Bot ${botUser} is valid, but sendMessage failed: "${sendRes.reason}". Active /start chats seen: ${chats.length} (${chats.map(c => c.type).join(', ') || 'none — press /start in ' + botUser})`;
 }
 
 function buildTokenLinks(mint, chain) {
@@ -156,7 +191,8 @@ function formatSignalMessage(sig) {
     ? `🧠 Смарты внутри: <b>${smarts}</b>${sig.smart_summary ? ` (${escapeHtml(sig.smart_summary.slice(0, 80))})` : ''}`
     : `🧠 Смарты внутри: 0`;
 
-  const headerTag = sig.stream === 'wallet_first'
+  const isWf = sig.stream === 'wallet' || sig.stream === 'wallet_first';
+  const headerTag = isWf
     ? '🚨 <b>WALLET-FIRST</b>'
     : (smarts > 0 && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>');
 
@@ -246,7 +282,13 @@ async function sendTestPing() {
     inline_keyboard: [[{ text: '📡 Открыть Радар', url: RADAR_LIVE_URL }]]
   };
 
-  return sendTelegramMessage(text, keyboard);
+  const res = await sendTelegramMessage(text, keyboard);
+  if (!res.ok) {
+    const diag = await diagnoseTelegramFailure(res);
+    console.error('[tg] Test ping failed:', diag);
+    return { ok: false, reason: diag };
+  }
+  return res;
 }
 
 /**
@@ -286,7 +328,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
 
     const score = Number(sig.score || 0);
     const smarts = Number(sig.smart_wallets_count || 0);
-    const isWalletFirst = sig.stream === 'wallet_first';
+    const isWalletFirst = sig.stream === 'wallet' || sig.stream === 'wallet_first';
     const qualifies = isWalletFirst || score >= cfg.minScore || (smarts >= 1 && score >= 55);
     if (!qualifies) continue;
 
@@ -385,6 +427,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     skipped: false,
     isFirstEverRun,
     pingOk: pingResult ? pingResult.ok : null,
+    pingReason: pingResult && !pingResult.ok ? pingResult.reason : null,
     sentSignals,
     sentMilestones,
     errors

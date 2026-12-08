@@ -7,7 +7,7 @@ const { runMarketScan } = require('./scanner');
 const { updateJournalOutcomes, purgeDangerousJournalEntries } = require('./journal');
 const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
 const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
-const { dispatchTelegramAlerts } = require('./telegram');
+const { dispatchTelegramAlerts, sendTestPing } = require('./telegram');
 
 const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
 const SNAPSHOT_JSON_PATH = path.join(__dirname, '..', 'public', 'snapshot.json');
@@ -20,6 +20,12 @@ async function main() {
   console.log('[cron] DB hydrate:', JSON.stringify(hydrated));
   const purged = purgeDangerousJournalEntries();
   if (purged > 0) console.log('[cron] Purged dangerous journal entries:', purged);
+
+  if (String(process.env.TG_SEND_TEST_PING || '').toLowerCase() === 'true') {
+    const pingRes = await sendTestPing();
+    console.log('[cron] Fast Telegram test ping:', JSON.stringify(pingRes));
+    return;
+  }
 
   const settings = getSettings();
   const hasHelius = Boolean(settings.heliusApiKey);
