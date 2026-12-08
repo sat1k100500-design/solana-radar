@@ -650,7 +650,20 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
       }
     }
 
-    // 2. Fallback to existing unaudited wallets in DB (manual imports always audited first!)
+    // 2. Prioritize stale (>24h) Tier S / A / CEX wallets for guaranteed daily PnL re-audit
+    const staleTierSlots = Math.min(3, Math.max(1, Math.floor(maxHeliusAudits * 0.3)));
+    const staleTierWallets = db.prepare(`
+      SELECT address, tier FROM wallets
+      WHERE COALESCE(chain, 'solana') = 'solana'
+        AND is_banned = 0
+        AND tier IN ('S', 'A', 'CEX')
+        AND (audited_at IS NULL OR audited_at < ?)
+      ORDER BY COALESCE(audited_at, 0) ASC, score DESC
+      LIMIT ?
+    `).all(staleCutoff, staleTierSlots);
+    const staleTierMap = new Map(staleTierWallets.map((w) => [w.address, w.tier]));
+
+    // 3. Fallback to existing unaudited wallets in DB (manual imports always audited first!)
     const dbCandidates = db.prepare(`
       SELECT address FROM wallets
       WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND (audited_at IS NULL OR audited_at < ?)
@@ -661,21 +674,37 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
       pushCand(row.address, '', '');
     }
 
-    // Prioritize manually imported unaudited wallets ahead of auto-mined candidates
+    // Prioritize manually imported unaudited wallets first, then guaranteed stale Tier S/A/CEX re-audits
     const manualUnaudited = new Set(
       db.prepare("SELECT address FROM wallets WHERE COALESCE(chain, 'solana') = 'solana' AND is_manual = 1 AND is_banned = 0 AND (audited_at IS NULL OR audited_at < ?)")
         .all(staleCutoff)
         .map((r) => r.address)
     );
-    holderCandidates.sort((a, b) => Number(manualUnaudited.has(b.address)) - Number(manualUnaudited.has(a.address)));
+    const prioritizedQueue = [];
+    const queuedSet = new Set();
+    const enqueue = (item) => {
+      if (!item || !item.address || queuedSet.has(item.address)) return;
+      queuedSet.add(item.address);
+      prioritizedQueue.push(item);
+    };
+    for (const addr of manualUnaudited) enqueue({ address: addr, symbol: '', mint: '' });
+    for (const w of staleTierWallets) enqueue({ address: w.address, symbol: '', mint: '', prevTier: w.tier });
+    for (const cand of holderCandidates) enqueue(cand);
 
-    for (const cand of holderCandidates.slice(0, maxHeliusAudits)) {
+    let heliusReaudited = 0;
+    let heliusDemoted = 0;
+    for (const cand of prioritizedQueue.slice(0, maxHeliusAudits)) {
       try {
+        const prevTier = cand.prevTier || staleTierMap.get(cand.address) || null;
         const res = await auditWalletWithHelius(cand.address, settings.heliusApiKey);
         if (res) {
           heliusAudited++;
+          if (prevTier) {
+            heliusReaudited++;
+            if (!['S', 'A', 'CEX'].includes(res.tier)) heliusDemoted++;
+          }
           if (['S', 'A', 'CEX'].includes(res.tier)) {
-            heliusPromoted++;
+            if (!prevTier) heliusPromoted++;
             if (cand.symbol) {
               db.prepare('UPDATE wallets SET last_token_symbol = COALESCE(NULLIF(last_token_symbol, ""), ?), last_token_mint = COALESCE(NULLIF(last_token_mint, ""), ?) WHERE address = ?')
                 .run(cand.symbol, cand.mint, cand.address);
@@ -688,12 +717,17 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
         addLog('wallets', `Ошибка Helius аудита ${cand.address.slice(0, 6)}: ${err.message}`, 'warn');
       }
     }
+    var heliusReauditStats = { heliusReaudited, heliusDemoted };
   }
 
+  const reaudited = typeof heliusReauditStats !== 'undefined' ? heliusReauditStats.heliusReaudited : 0;
+  const demoted = typeof heliusReauditStats !== 'undefined' ? heliusReauditStats.heliusDemoted : 0;
   const msg = `[${meta.label}] Поиск кошельков завершен: ${inspected.length} топ-пулов, +${tradesSaved} свопов` +
-    (heliusAudited ? `, Helius аудит: ${heliusAudited} (в Tier S/A/CEX: +${heliusPromoted}, бан: ${heliusBanned})` : `, кандидатов ${keylessRes.candidatesEvaluated}`);
+    (heliusAudited
+      ? `, Helius аудит: ${heliusAudited} (новых S/A: +${heliusPromoted}, перепроверено S/A: ${reaudited}, понижено: ${demoted}, бан: ${heliusBanned})`
+      : `, кандидатов ${keylessRes.candidatesEvaluated}`);
   addLog('wallets', msg);
-  return { chain: c, poolsInspected: inspected.length, tradesSaved, ...keylessRes, heliusAudited, heliusPromoted, heliusBanned };
+  return { chain: c, poolsInspected: inspected.length, tradesSaved, ...keylessRes, heliusAudited, heliusPromoted, heliusReaudited: reaudited, heliusDemoted: demoted, heliusBanned };
 }
 
 /**
