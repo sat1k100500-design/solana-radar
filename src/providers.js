@@ -302,20 +302,23 @@ async function getBscSecurityReport(address) {
     const ownerAddr = String(gp?.owner_address || '').toLowerCase();
     const ownerRenounced = ZERO_OR_DEAD.has(ownerAddr) && !hiddenOwner && !canTakeBack && !ownerCanChangeBalance;
 
-    // Calculate non-contract, non-dead Top-10 holders % from GoPlus
+    // Calculate non-LP, non-burn Top-10 holders % from GoPlus (do NOT blind-drop all contracts or Top10 becomes 0%)
     let top10Pct = -1;
     if (Array.isArray(gp?.holders) && gp.holders.length) {
+      const lpTagRe = /(pancake|uniswap|biswap|apeswap|thena|pool|pair|\blp\b|burn|dead|lock|four\.?meme|router|vault|null|staking|bridge)/i;
       const nonLp = gp.holders.filter((h) => {
         const a = String(h.address || '').toLowerCase();
         if (ZERO_OR_DEAD.has(a)) return false;
-        if (Number(h.is_contract) === 1 || Number(h.is_locked) === 1) return false;
-        const tag = String(h.tag || '').toLowerCase();
-        if (tag.includes('pancake') || tag.includes('pool') || tag.includes('burn') || tag.includes('dead') || tag.includes('lock') || tag.includes('four')) return false;
+        if (Number(h.is_locked) === 1) return false;
+        const tag = String(h.tag || '');
+        if (lpTagRe.test(tag)) return false;
         return true;
       });
-      top10Pct = Number(
-        nonLp.slice(0, 10).reduce((acc, h) => acc + Number(h.percent || 0) * 100, 0).toFixed(2)
-      );
+      if (nonLp.length > 0) {
+        top10Pct = Number(
+          nonLp.slice(0, 10).reduce((acc, h) => acc + Number(h.percent || 0) * 100, 0).toFixed(2)
+        );
+      }
     }
 
     const totalHolders = Number(gp?.holder_count || hp?.token?.totalHolders || 0);

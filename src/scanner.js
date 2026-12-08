@@ -207,6 +207,8 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     rejectReasons.push(`Top10 ${sec.top10Pct}% > ${settings.maxTop10Pct}%`);
   }
   if (structure.isFallingKnife && smart.holdingCount === 0) rejectReasons.push('Падающий нож без базы');
+  const minEvalVol1h = c === 'bsc' ? 4000 : 3000;
+  if (vol1h < minEvalVol1h) rejectReasons.push(`Мёртвый объём (Vol1h $${Math.round(vol1h)} < $${Math.round(minEvalVol1h / 1000)}K)`);
   if (rawTrades.length >= 20 && tradeFlow.cvdPct < 38) rejectReasons.push(`Давление продаж (CVD ${tradeFlow.cvdPct}%)`);
   if (rawTrades.length >= 20 && tradeFlow.uniqueBuyers < 6) rejectReasons.push(`Мало уник. покупателей (${tradeFlow.uniqueBuyers})`);
 
@@ -611,7 +613,7 @@ async function pruneDeadActiveSignals(chain = 'solana') {
     const curLiq = pair ? Number(pair.liquidity?.usd || 0) : Number(row.liquidity || 0);
     const curVol1h = pair ? Number(pair.volume?.h1 || 0) : Number(row.volume_1h || 0);
     const isRug = ruggedMints.has(cleanMint) || (curLiq < 1000 && curMcap < 15000);
-    const isDead = isRug || curMcap < minLiveMcap || curLiq < minLiveLiq || curVol1h < 500;
+    const isDead = isRug || curMcap < minLiveMcap || curLiq < minLiveLiq || curVol1h < 2500;
 
     if (isDead) {
       const reason = isRug
@@ -717,7 +719,7 @@ function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solan
       r.score, entryMcap, peakMcap, liveMcap, r.price_change_1h, r.cvd_pct
     );
     const isDumpedFromCall = entryMcap > 0 && liveMcap > 0 && callChangePct <= -60;
-    const isDead = isRug || isDumpedFromCall || liveMcap < minLiveMcap || Number(r.liquidity || 0) < minLiveLiq || Number(r.volume_1h || 0) < 500;
+    const isDead = isRug || isDumpedFromCall || liveMcap < minLiveMcap || Number(r.liquidity || 0) < minLiveLiq || Number(r.volume_1h || 0) < 2500;
     const status = (r.status === 'ACTIVE' && isDead) ? 'REJECTED' : r.status;
     const rejectReason = r.reject_reason || (
       isRug

@@ -245,8 +245,10 @@ function recalculateKeylessWallets(chain = 'solana') {
 
   const now = Date.now();
   let promoted = 0;
+  const processedSet = new Set();
 
   for (const r of rows) {
+    processedSet.add(r.wallet);
     const avgBuy = Number(r.avg_buy_usd || 0);
     const avgBetNative = Number((avgBuy / meta.approxNativeUsd).toFixed(2));
     const tokensHit = Number(r.tokens_hit || 0);
@@ -269,12 +271,17 @@ function recalculateKeylessWallets(chain = 'solana') {
       if (!(refEntry > 0)) continue;
 
       trackedCount++;
+      const isRug = String(jr.verdict || '').includes('RUG') || Number(jr.max_dd_pct || 0) <= -90;
+      if (isRug) {
+        // Never reward buying a token that rugged -90% (protects against Liq=0 phantom spikes)
+        rugs++;
+        peakXs.push(0.1);
+        continue;
+      }
       const achievedX = Math.max(1, peak / refEntry);
       peakXs.push(achievedX);
-      const isRug = String(jr.verdict || '').includes('RUG') || Number(jr.max_dd_pct || 0) <= -90;
       if (achievedX >= 3.0) { hits3x++; hits2x++; }
       else if (achievedX >= 2.0) { hits2x++; }
-      else if (isRug) { rugs++; }
     }
 
     const winrate = trackedCount > 0 ? Number(((hits2x / trackedCount) * 100).toFixed(0)) : null;
@@ -286,25 +293,49 @@ function recalculateKeylessWallets(chain = 'solana') {
       ? `Early ${hits3x >= 1 ? '3x+' : '2x+'} Watch`
       : tokensHit >= 2 ? 'Multi-Token Watch' : 'Mid-Cap Buyer';
 
-    if (hits2x >= 2 && (winrate ?? 0) >= 50 && hits2x > rugs && avgBuy >= 120) {
-      tier = 'S';
-      role = `Proven ${hits2x}×2x+`;
-      promoted++;
-    } else if (tokensHit >= 2 && hits2x >= 1 && totalBuy >= 900 && rugs === 0) {
-      tier = 'A';
-      role = `Multi-Token ${hits3x >= 1 ? '3x+' : '2x+'}`;
-      promoted++;
-    } else if (hits3x >= 1 && totalBuy >= 2200 && avgBuy >= 550 && totalBuy >= totalSell && rugs === 0) {
-      tier = 'A';
-      role = 'Early 3x+ Conviction';
-      promoted++;
-    } else if (tokensHit >= 2 && avgBuy >= 2500 && totalBuy > totalSell && rugs === 0) {
-      tier = 'A';
-      role = 'Multi-Token Whale';
-      promoted++;
-    } else if (rugs >= 2 && hits2x === 0) {
-      tier = 'WATCH';
-      role = 'Rug Magnet';
+    if (c === 'bsc') {
+      // Stricter keyless rules on BSC (no Helius realized-PnL audit available)
+      if (hits2x >= 2 && (winrate ?? 0) >= 60 && hits2x > rugs && avgBuy >= 250 && totalBuy >= 2000) {
+        tier = 'S';
+        role = `Proven ${hits2x}×2x+`;
+        promoted++;
+      } else if (tokensHit >= 3 && hits2x >= 1 && totalBuy >= 2500 && avgBuy >= 350 && totalBuy >= totalSell && rugs === 0) {
+        tier = 'A';
+        role = `Multi-Token ${hits3x >= 1 ? '3x+' : '2x+'}`;
+        promoted++;
+      } else if (hits3x >= 1 && totalBuy >= 4000 && avgBuy >= 800 && totalBuy >= totalSell && rugs === 0) {
+        tier = 'A';
+        role = 'Early 3x+ Conviction';
+        promoted++;
+      } else if (tokensHit >= 3 && avgBuy >= 3000 && totalBuy > totalSell && rugs === 0) {
+        tier = 'A';
+        role = 'Multi-Token Whale';
+        promoted++;
+      } else if (rugs >= 2 && hits2x === 0) {
+        tier = 'WATCH';
+        role = 'Rug Magnet';
+      }
+    } else {
+      if (hits2x >= 2 && (winrate ?? 0) >= 50 && hits2x > rugs && avgBuy >= 120) {
+        tier = 'S';
+        role = `Proven ${hits2x}×2x+`;
+        promoted++;
+      } else if (tokensHit >= 2 && hits2x >= 1 && totalBuy >= 900 && rugs === 0) {
+        tier = 'A';
+        role = `Multi-Token ${hits3x >= 1 ? '3x+' : '2x+'}`;
+        promoted++;
+      } else if (hits3x >= 1 && totalBuy >= 2200 && avgBuy >= 550 && totalBuy >= totalSell && rugs === 0) {
+        tier = 'A';
+        role = 'Early 3x+ Conviction';
+        promoted++;
+      } else if (tokensHit >= 2 && avgBuy >= 2500 && totalBuy > totalSell && rugs === 0) {
+        tier = 'A';
+        role = 'Multi-Token Whale';
+        promoted++;
+      } else if (rugs >= 2 && hits2x === 0) {
+        tier = 'WATCH';
+        role = 'Rug Magnet';
+      }
     }
 
     const outcomeScore = (hits2x * 28) + (hits3x * 16) - (rugs * 22);
@@ -335,6 +366,19 @@ function recalculateKeylessWallets(chain = 'solana') {
       c
     );
   }
+
+  // Demote stale keyless-promoted wallets that fell outside top candidates (never touches manual or Helius-audited)
+  const existingPromoted = db.prepare(`
+    SELECT address FROM wallets
+    WHERE COALESCE(chain, 'solana') = ?
+      AND is_manual = 0 AND is_banned = 0 AND audited_at IS NULL
+      AND tier IN ('S', 'A')
+  `).all(c);
+  const demoteStale = db.prepare("UPDATE wallets SET tier = 'WATCH', role = 'Demoted Watch' WHERE address = ?");
+  for (const w of existingPromoted) {
+    if (!processedSet.has(w.address)) demoteStale.run(w.address);
+  }
+
   return { candidatesEvaluated: rows.length, promoted };
 }
 
@@ -869,8 +913,10 @@ function getTokenSmartActivity(mint, organicTrades, chain = 'solana') {
 
   const walletMap = new Map(activeWallets.map((w) => [normalizeAddress(w.address, c), w]));
   const flows = new Map();
+  const freshCutoff = Date.now() - 6 * 3600 * 1000;
 
   for (const t of organicTrades) {
+    if (t.ts && t.ts < freshCutoff) continue;
     const wAddr = normalizeAddress(t.wallet, c);
     const info = walletMap.get(wAddr);
     if (!info) continue;

@@ -217,16 +217,20 @@ async function updateJournalOutcomes(chainFilter = null) {
       const cleanMint = normalizeAddress(row.mint, c);
       const pair = dexMap.get(cleanMint);
       const entry = Number(row.entry_mcap || 1);
-      const curMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || entry);
-      const curPrice = Number(pair?.priceUsd || 0);
+      const liveLiqVal = pair ? Number(pair.liquidity?.usd || 0) : null;
+      const isDrainedPool = pair && liveLiqVal < 500;
+      const rawCurMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || entry);
+      // Drained pools (Liq < $500) can display phantom dust-trade MCaps ($100M+); never trust them
+      const curMcap = (isDrainedPool && rawCurMcap > entry * 1.5) ? 0 : rawCurMcap;
+      const curPrice = isDrainedPool ? 0 : Number(pair?.priceUsd || 0);
 
-      let peakMcap = Math.max(Number(row.peak_mcap || entry), curMcap);
-      let minMcap = Math.min(Number(row.min_mcap || entry), curMcap);
+      let peakMcap = Math.max(Number(row.peak_mcap || entry), isDrainedPool ? 0 : curMcap);
+      let minMcap = isDrainedPool ? 0 : Math.min(Number(row.min_mcap || entry), curMcap);
 
       // Reconstruct true post-call high/low from OHLCV candles (catches spikes between polls)
       const ageMs = Math.max(0, now - Number(row.created_at || now));
       const poolAddr = pair?.pairAddress || poolLookupStmt.get(cleanMint, c)?.pool_address || null;
-      if (poolAddr && ageMs >= 60_000 && ohlcvChecked < 20) {
+      if (!isDrainedPool && poolAddr && ageMs >= 60_000 && ohlcvChecked < 20) {
         ohlcvChecked++;
         const aggregate = ageMs <= 8 * 3600 * 1000 ? 5 : 15;
         const limit = aggregate === 5 ? 100 : 200;
@@ -239,10 +243,12 @@ async function updateJournalOutcomes(chainFilter = null) {
       }
 
       const maxX = Math.max(Number(row.max_x || 1), Number((peakMcap / entry).toFixed(2)));
-      const maxDdPct = Math.min(Number(row.max_dd_pct || 0), Number((((minMcap - entry) / entry) * 100).toFixed(1)));
+      const maxDdPct = isDrainedPool
+        ? -100
+        : Math.min(Number(row.max_dd_pct || 0), Number((((minMcap - entry) / entry) * 100).toFixed(1)));
 
       const curDdPct = ((curMcap - entry) / entry) * 100;
-      const isRugged = curDdPct <= -90 || maxDdPct <= -90 || (pair && Number(pair.liquidity?.usd || 0) < 500 && curMcap <= entry * 0.25);
+      const isRugged = isDrainedPool || curDdPct <= -90 || maxDdPct <= -90;
 
       const expired = (now - row.created_at) >= maxAgeMs;
       let verdict = row.verdict || 'ACTIVE';
@@ -273,7 +279,7 @@ async function updateJournalOutcomes(chainFilter = null) {
         const liveVol1h = Number(pair.volume?.h1 || 0);
         const liveChg1h = Number(pair.priceChange?.h1 || 0);
         const isDumpedFromCall = curDdPct <= -60;
-        const isDeadSignal = isRugged || isDumpedFromCall || curMcap < minLiveMcap || liveLiq < minLiveLiq || liveVol1h < 500;
+        const isDeadSignal = isRugged || isDumpedFromCall || curMcap < minLiveMcap || liveLiq < minLiveLiq || liveVol1h < 2500;
         if (isDeadSignal) {
           const reason = isRugged
             ? '💀 RUG -90% (умер после колла)'
@@ -453,6 +459,13 @@ function purgeDangerousJournalEntries() {
   for (const r of dangerRows) {
     removed += db.prepare('DELETE FROM signal_journal WHERE LOWER(mint) = LOWER(?)').run(r.mint).changes;
   }
+  // Sanitize phantom Liq=0 dust-trade MCap spikes on rugged entries (e.g. $155M with $0 liquidity)
+  db.prepare(`
+    UPDATE signal_journal
+    SET peak_mcap = entry_mcap, current_mcap = 0, max_x = 1.0, max_dd_pct = -100, verdict = 'RUG -90%'
+    WHERE (max_dd_pct <= -95 AND max_x >= 50 AND verdict LIKE '%RUG%')
+       OR LOWER(mint) = '0xd6c6b5400bc788d41a91f10bf99cf2f253f0ef32'
+  `).run();
   return removed;
 }
 

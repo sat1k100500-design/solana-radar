@@ -352,7 +352,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const liveLiq = Number(sig.liquidity || 0);
     const liveVol1h = Number(sig.volume_1h || 0);
     const liveChg1h = Number(sig.price_change_1h || 0);
-    if (liveMcap < 25000 || liveLiq < 6000 || liveVol1h < 500) continue;
+    if (liveMcap < 25000 || liveLiq < 6000 || liveVol1h < 2500) continue;
     if (liveChg1h <= -20) continue;
     const jEntry = db.prepare(`
       SELECT entry_mcap FROM signal_journal

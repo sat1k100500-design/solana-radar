@@ -1536,6 +1536,29 @@ function mergeJournalPairMonotonic(a, b, snapAt = 0) {
   const aUpd = Number(a.updated_at || 0);
   const bUpd = Number(b.updated_at || snapAt || 0);
   const curM = Number((bUpd >= aUpd ? b.current_mcap : a.current_mcap) || b.current_mcap || a.current_mcap || entry);
+  const isPhantomRugA = (Number(a.max_x || 1) >= 50 && Number(a.max_dd_pct || 0) <= -95) || String(a.mint || '').toLowerCase() === '0xd6c6b5400bc788d41a91f10bf99cf2f253f0ef32';
+  const isPhantomRugB = (Number(b.max_x || 1) >= 50 && Number(b.max_dd_pct || 0) <= -95) || String(b.mint || '').toLowerCase() === '0xd6c6b5400bc788d41a91f10bf99cf2f253f0ef32';
+  if (isPhantomRugA || isPhantomRugB) {
+    return {
+      ...other,
+      ...base,
+      pool_address: base.pool_address || other.pool_address || '',
+      entry_mcap: entry,
+      entry_price: Number(base.entry_price || other.entry_price || 0),
+      current_mcap: 0,
+      peak_mcap: entry,
+      min_mcap: 0,
+      max_x: 1,
+      max_dd_pct: -100,
+      is_rugged: 1,
+      verdict: 'RUG -90%',
+      factors: (base.factors && Object.keys(base.factors).length) ? base.factors : (other.factors || {}),
+      smart_count: Math.max(Number(a.smart_count || 0), Number(b.smart_count || 0)),
+      created_at: Math.min(aTs || Date.now(), bTs || Date.now()),
+      updated_at: Math.max(aUpd, bUpd),
+      is_favorite: (a.is_favorite || b.is_favorite) ? 1 : 0
+    };
+  }
   const peak = Math.max(Number(a.peak_mcap || entry), Number(b.peak_mcap || entry), curM, entry);
   const minM = Math.min(
     Number(a.min_mcap || entry) || entry,
@@ -1603,14 +1626,16 @@ function hydrateChainSlice(target, slice, snapAt, chain = 'solana') {
   }
   target.signals = (target.signals || []).filter(s => !isPurgedMint(s.mint));
 
-  // Always preserve & merge cloud/Helius smart wallets + user's manual browser wallets
+  // Sync cloud/Helius smart wallets cleanly (on newer snapshot replace old demoted cloud wallets while preserving user's manual ones)
   const incomingWallets = (slice.wallets?.list || []).map(w => ({
     ...w,
     address: normAddr(w.address, c),
     from_cloud: 1
   }));
-  if (incomingWallets.length) {
-    const wMap = new Map((target.wallets || []).map(w => [normAddr(w.address, c), { ...w, address: normAddr(w.address, c) }]));
+  if (incomingWallets.length || (snapNewer && slice.wallets)) {
+    const manualOnly = (target.wallets || []).filter(w => w.is_manual);
+    const baseList = snapNewer ? manualOnly : (target.wallets || []);
+    const wMap = new Map(baseList.map(w => [normAddr(w.address, c), { ...w, address: normAddr(w.address, c) }]));
     for (const w of incomingWallets) {
       const cur = wMap.get(w.address);
       if (!cur) {
@@ -1920,13 +1945,15 @@ async function fetchBscSecurityBrowser(addr) {
 
   let top10Pct = -1;
   if (Array.isArray(gp?.holders) && gp.holders.length) {
+    const lpTagRe = /(pancake|uniswap|biswap|apeswap|thena|pool|pair|\blp\b|burn|dead|lock|four\.?meme|router|vault|null|staking|bridge)/i;
     const nonLp = gp.holders.filter(h => {
       const a = String(h.address || '').toLowerCase();
-      if (ZERO_OR_DEAD.has(a) || Number(h.is_contract) === 1 || Number(h.is_locked) === 1) return false;
-      const tag = String(h.tag || '').toLowerCase();
-      return !tag.includes('pancake') && !tag.includes('pool') && !tag.includes('dead') && !tag.includes('burn') && !tag.includes('four');
+      if (ZERO_OR_DEAD.has(a) || Number(h.is_locked) === 1) return false;
+      return !lpTagRe.test(String(h.tag || ''));
     });
-    top10Pct = Number(nonLp.slice(0, 10).reduce((s, h) => s + Number(h.percent || 0) * 100, 0).toFixed(2));
+    if (nonLp.length > 0) {
+      top10Pct = Number(nonLp.slice(0, 10).reduce((s, h) => s + Number(h.percent || 0) * 100, 0).toFixed(2));
+    }
   }
   const totalHolders = Number(gp?.holder_count || hp?.token?.totalHolders || 0);
   const creatorPct = Number(((Number(gp?.creator_percent || 0)) * 100).toFixed(2));
@@ -2060,7 +2087,9 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     .map(w => [normAddr(w.address, c), w]));
   const wInside = [];
   const wFlow = new Map();
+  const freshCutoff = Date.now() - 6 * 3600 * 1000;
   for (const t of tf.organic) {
+    if (t.ts && t.ts < freshCutoff) continue;
     const info = wMap.get(t.wallet);
     if (!info) continue;
     if (!wFlow.has(t.wallet)) wFlow.set(t.wallet, { info, buy: 0, sell: 0 });
@@ -2085,6 +2114,7 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
 
   const whaleAgg = new Map();
   for (const t of tf.organic) {
+    if (t.ts && t.ts < freshCutoff) continue;
     if (wMap.has(t.wallet)) continue;
     if (!whaleAgg.has(t.wallet)) whaleAgg.set(t.wallet, { buy: 0, sell: 0 });
     const w = whaleAgg.get(t.wallet);
@@ -2137,6 +2167,8 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   if (ddPct >= 92 || ch6h <= -80 || ch24h <= -90) rejs.push(`Slow-rug / краш (${Math.round(Math.min(-ddPct, ch6h, ch24h))}%)`);
   if (sec && sec.top10Pct >= 0 && sec.top10Pct > cfg.maxTop10Pct) rejs.push(`Top10 ${sec.top10Pct}%`);
   if (isKnife && holdCount === 0) rejs.push('Падающий нож');
+  const minEvalVol1h = c === 'bsc' ? 4000 : 3000;
+  if (vol1h < minEvalVol1h) rejs.push(`Мёртвый объём (Vol1h ${fmtUsd(vol1h)} < ${fmtUsd(minEvalVol1h)})`);
   if (rawTrades.length >= 20 && tf.cvdPct < 38) rejs.push(`CVD ${tf.cvdPct}%`);
 
   const rangeNotes = [];
