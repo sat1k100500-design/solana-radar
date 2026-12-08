@@ -2530,20 +2530,40 @@ function computeLiveScoreBrowser(s, j) {
   const liveMcap = (j && Number(j.current_mcap || 0) > 0 && Number(j.updated_at || 0) >= Number(s.updated_at || 0))
     ? Number(j.current_mcap)
     : Number(s.mcap || j?.current_mcap || 0);
-  if (!entryMcap || entryMcap <= 0 || !liveMcap || liveMcap <= 0) {
-    return { liveScore: callScore, callScore, callChangePct: 0 };
-  }
-  const callChangePct = ((liveMcap - entryMcap) / entryMcap) * 100;
+  const peakMcap = j ? Math.max(Number(j.peak_mcap || 0), liveMcap) : liveMcap;
+  const chg1h = Number(s.price_change_1h || 0);
+  const cvd = Number(s.cvd_pct || 50);
   let score = callScore;
-  if (callChangePct <= -65) score = Math.min(42, score - 42);
-  else if (callChangePct <= -50) score = Math.min(52, score - 28);
-  else if (callChangePct <= -35) score = Math.min(64, score - 16);
-  else if (callChangePct <= -20) score = score - 8;
-  if (Number(s.price_change_1h || 0) <= -30) score -= 10;
+  let callChangePct = 0;
+  let peakDropPct = 0;
+
+  if (entryMcap > 0 && liveMcap > 0) {
+    callChangePct = ((liveMcap - entryMcap) / entryMcap) * 100;
+    if (callChangePct <= -65) score = Math.min(42, score - 42);
+    else if (callChangePct <= -50) score = Math.min(52, score - 28);
+    else if (callChangePct <= -35) score = Math.min(64, score - 16);
+    else if (callChangePct <= -20) score = score - 8;
+  }
+
+  if (entryMcap > 0 && peakMcap >= entryMcap * 1.8 && liveMcap > 0) {
+    peakDropPct = ((liveMcap - peakMcap) / peakMcap) * 100;
+    if (peakDropPct <= -75) score = Math.min(48, score - 32);
+    else if (peakDropPct <= -60) score = Math.min(58, score - 20);
+  }
+
+  if (chg1h <= -30) score = Math.min(52, score - 16);
+  else if (chg1h <= -20) score = Math.min(62, score - 10);
+
+  if (cvd > 0 && cvd < 45) {
+    score -= 8;
+    if (chg1h <= -15 || peakDropPct <= -60) score = Math.min(48, score);
+  }
+
   return {
     liveScore: Math.max(5, Math.min(100, Math.round(score))),
     callScore,
-    callChangePct: Number(callChangePct.toFixed(1))
+    callChangePct: Number(callChangePct.toFixed(1)),
+    peakDropPct: Number(peakDropPct.toFixed(1))
   };
 }
 
@@ -3017,9 +3037,14 @@ function renderRadar() {
     const isRugged = j ? (Boolean(j.is_rugged) || isRugEntryBrowser(j)) : false;
     const movedFromCall = Boolean(j && entryMcap > 0 && (Math.abs(liveMcap - entryMcap) / entryMcap >= 0.08 || peakX >= 1.2));
 
+    const peakDropPct = peakMcap > 0 && liveMcap > 0 ? ((liveMcap - peakMcap) / peakMcap) * 100 : 0;
+    const isPostPeakDump = peakX >= 1.8 && peakDropPct <= -60;
+
     let liveStatusBadge = '';
     if (isRugged) {
       liveStatusBadge = `<span class="badge b-danger">💀 RUG -90%</span>`;
+    } else if (isPostPeakDump) {
+      liveStatusBadge = `<span class="badge b-danger">📉 ${Math.round(peakDropPct)}% от пика (${peakX.toFixed(1)}x)</span>`;
     } else if (peakX >= 1.5 || liveX >= 1.3) {
       const peakSuffix = peakX > liveX + 0.15 ? ` • пик ${peakX.toFixed(1)}x` : '';
       liveStatusBadge = `<span class="badge b-wallet">🚀 ${liveX.toFixed(1)}x${peakSuffix}</span>`;

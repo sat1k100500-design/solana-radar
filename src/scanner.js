@@ -645,12 +645,13 @@ function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solan
   sql += ` ORDER BY status ASC, score DESC, updated_at DESC LIMIT 40`;
 
   const journalRows = db.prepare(`
-    SELECT mint, entry_mcap, verdict, max_dd_pct, created_at FROM signal_journal
+    SELECT mint, entry_mcap, peak_mcap, verdict, max_dd_pct, created_at FROM signal_journal
     WHERE COALESCE(chain, 'solana') = ?
     ORDER BY created_at DESC
   `).all(c);
   const ruggedMints = new Set();
   const entryMcapByMint = new Map();
+  const peakMcapByMint = new Map();
   for (const jr of journalRows) {
     const cm = normalizeAddress(jr.mint, c);
     if (String(jr.verdict || '').includes('RUG') || Number(jr.max_dd_pct || 0) <= -90) {
@@ -659,24 +660,48 @@ function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solan
     if (!entryMcapByMint.has(cm) && Number(jr.entry_mcap || 0) > 0) {
       entryMcapByMint.set(cm, Number(jr.entry_mcap));
     }
+    const pm = Number(jr.peak_mcap || 0);
+    if (pm > (peakMcapByMint.get(cm) || 0)) {
+      peakMcapByMint.set(cm, pm);
+    }
   }
 
-  function computeLiveScore(baseScore, entryMcap, liveMcap, priceChange1h = 0) {
+  function computeLiveScore(baseScore, entryMcap, peakMcap, liveMcap, priceChange1h = 0, cvdPct = 50) {
     const orig = Math.max(0, Math.min(100, Math.round(Number(baseScore || 0))));
-    if (!entryMcap || entryMcap <= 0 || !liveMcap || liveMcap <= 0) {
-      return { liveScore: orig, callScore: orig, callChangePct: 0 };
-    }
-    const callChangePct = ((liveMcap - entryMcap) / entryMcap) * 100;
+    const chg1h = Number(priceChange1h || 0);
+    const cvd = Number(cvdPct || 50);
     let s = orig;
-    if (callChangePct <= -65) s = Math.min(42, s - 42);
-    else if (callChangePct <= -50) s = Math.min(52, s - 28);
-    else if (callChangePct <= -35) s = Math.min(64, s - 16);
-    else if (callChangePct <= -20) s = s - 8;
-    if (Number(priceChange1h || 0) <= -30) s -= 10;
+    let callChangePct = 0;
+    let peakDropPct = 0;
+
+    if (entryMcap > 0 && liveMcap > 0) {
+      callChangePct = ((liveMcap - entryMcap) / entryMcap) * 100;
+      if (callChangePct <= -65) s = Math.min(42, s - 42);
+      else if (callChangePct <= -50) s = Math.min(52, s - 28);
+      else if (callChangePct <= -35) s = Math.min(64, s - 16);
+      else if (callChangePct <= -20) s = s - 8;
+    }
+
+    const effPeak = Math.max(Number(peakMcap || 0), liveMcap || 0);
+    if (entryMcap > 0 && effPeak >= entryMcap * 1.8 && liveMcap > 0) {
+      peakDropPct = ((liveMcap - effPeak) / effPeak) * 100;
+      if (peakDropPct <= -75) s = Math.min(48, s - 32);
+      else if (peakDropPct <= -60) s = Math.min(58, s - 20);
+    }
+
+    if (chg1h <= -30) s = Math.min(52, s - 16);
+    else if (chg1h <= -20) s = Math.min(62, s - 10);
+
+    if (cvd > 0 && cvd < 45) {
+      s -= 8;
+      if (chg1h <= -15 || peakDropPct <= -60) s = Math.min(48, s);
+    }
+
     return {
       liveScore: Math.max(5, Math.min(100, Math.round(s))),
       callScore: orig,
-      callChangePct: Number(callChangePct.toFixed(1))
+      callChangePct: Number(callChangePct.toFixed(1)),
+      peakDropPct: Number(peakDropPct.toFixed(1))
     };
   }
 
@@ -687,7 +712,10 @@ function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solan
     const isRug = ruggedMints.has(cleanMint);
     const liveMcap = Number(r.mcap || 0);
     const entryMcap = entryMcapByMint.get(cleanMint) || 0;
-    const { liveScore, callScore, callChangePct } = computeLiveScore(r.score, entryMcap, liveMcap, r.price_change_1h);
+    const peakMcap = peakMcapByMint.get(cleanMint) || 0;
+    const { liveScore, callScore, callChangePct, peakDropPct } = computeLiveScore(
+      r.score, entryMcap, peakMcap, liveMcap, r.price_change_1h, r.cvd_pct
+    );
     const isDumpedFromCall = entryMcap > 0 && liveMcap > 0 && callChangePct <= -60;
     const isDead = isRug || isDumpedFromCall || liveMcap < minLiveMcap || Number(r.liquidity || 0) < minLiveLiq || Number(r.volume_1h || 0) < 500;
     const status = (r.status === 'ACTIVE' && isDead) ? 'REJECTED' : r.status;
@@ -704,6 +732,7 @@ function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solan
       score: liveScore,
       call_score: callScore,
       call_change_pct: callChangePct,
+      peak_drop_pct: peakDropPct,
       status,
       reject_reason: rejectReason,
       chain: c,
