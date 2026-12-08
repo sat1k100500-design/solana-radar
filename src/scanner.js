@@ -200,8 +200,8 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   if (liquidity > 0 && vol24h / liquidity >= 120) {
     rejectReasons.push(`Wash-бот объем (Vol24h/Liq ${Math.round(vol24h / liquidity)}x)`);
   }
-  if (structure.drawdownPct >= 92 || priceChange6h <= -80 || priceChange24h <= -90) {
-    rejectReasons.push(`Slow-rug / краш (${Math.round(Math.min(-structure.drawdownPct, priceChange6h, priceChange24h))}%)`);
+  if (structure.drawdownPct >= 92 || ch6h <= -80 || priceChange24h <= -90) {
+    rejectReasons.push(`Slow-rug / краш (${Math.round(Math.min(-structure.drawdownPct, ch6h, priceChange24h))}%)`);
   }
   if (sec && sec.top10Pct >= 0 && sec.top10Pct > settings.maxTop10Pct) {
     rejectReasons.push(`Top10 ${sec.top10Pct}% > ${settings.maxTop10Pct}%`);
