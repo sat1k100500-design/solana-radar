@@ -46,7 +46,14 @@ class TTLCache {
   }
 }
 
+function redactUrl(rawUrl) {
+  return String(rawUrl || '')
+    .replace(/([?&](?:api[-_]?key|token|key)=)[^&#\s]+/gi, '$1***')
+    .replace(/(\/bot)\d+:[A-Za-z0-9_-]+/g, '$1***');
+}
+
 async function fetchJson(url, { headers = {}, timeoutMs = 12000, retries = 2 } = {}) {
+  const safeUrl = redactUrl(url);
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const ctrl = new AbortController();
@@ -69,11 +76,11 @@ async function fetchJson(url, { headers = {}, timeoutMs = 12000, retries = 2 } =
           await new Promise((r) => setTimeout(r, Math.min(backoff, 10000)));
           continue;
         }
-        throw new Error(`HTTP 429 rate limited: ${url}`);
+        throw new Error(`HTTP 429 rate limited: ${safeUrl}`);
       }
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${url}`);
+        throw new Error(`HTTP ${res.status}: ${safeUrl}`);
       }
       return await res.json();
     } catch (err) {

@@ -202,11 +202,24 @@ function saveSettings(partial) {
   return getSettings();
 }
 
+function sanitizeLogMessage(msg) {
+  let text = String(msg || '')
+    .replace(/([?&](?:api[-_]?key|token|key)=)[^&#\s]+/gi, '$1***')
+    .replace(/(\/bot)\d+:[A-Za-z0-9_-]+/g, '$1***');
+  for (const envName of ['HELIUS_API_KEY', 'TG_BOT_TOKEN']) {
+    const secret = String(process.env[envName] || '').trim();
+    if (secret && secret.length >= 12 && text.includes(secret)) {
+      text = text.split(secret).join('***');
+    }
+  }
+  return text.slice(0, 500);
+}
+
 function addLog(moduleName, message, level = 'info') {
   db.prepare('INSERT INTO scan_logs (level, module, message, ts) VALUES (?, ?, ?, ?)').run(
     level,
     moduleName,
-    String(message).slice(0, 500),
+    sanitizeLogMessage(message),
     Date.now()
   );
   // Keep last 200 log entries
@@ -214,7 +227,10 @@ function addLog(moduleName, message, level = 'info') {
 }
 
 function getLogs(limit = 60) {
-  return db.prepare('SELECT * FROM scan_logs ORDER BY id DESC LIMIT ?').all(limit);
+  return db
+    .prepare('SELECT * FROM scan_logs ORDER BY id DESC LIMIT ?')
+    .all(limit)
+    .map((r) => ({ ...r, message: sanitizeLogMessage(r.message) }));
 }
 
 module.exports = {
