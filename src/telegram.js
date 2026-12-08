@@ -176,25 +176,45 @@ function buildEntryHint(sig) {
   return `✅ Спокойная база — нормальный вход`;
 }
 
+function getHoldingSmartCount(sig) {
+  try {
+    const payload = typeof sig.payload_json === 'string'
+      ? JSON.parse(sig.payload_json || '{}')
+      : (sig.payload || {});
+    const list = Array.isArray(payload.walletsInside)
+      ? payload.walletsInside
+      : (Array.isArray(sig.walletsInside) ? sig.walletsInside : null);
+    if (list && list.length) {
+      return list.filter((w) => w && w.ok && w.tier !== 'New Whale').length;
+    }
+  } catch {}
+  const m = String(sig.smart_summary || '').match(/(\d+)\s*\/\s*\d+\s*держат/i);
+  if (m) return Number(m[1] || 0);
+  return 0;
+}
+
 function formatSignalMessage(sig) {
   const c = normalizeChain(sig.chain);
   const meta = CHAIN_META[c] || CHAIN_META.solana;
   const chainBadge = c === 'bsc' ? '🟡 BNB' : '🟣 SOL';
   const smarts = Number(sig.smart_wallets_count || 0);
+  const holdingSmarts = getHoldingSmartCount(sig);
   const score = Number(sig.score || 0);
   const streamName = sig.stream_label || sig.stream || 'Radar';
   const cvd = Number(sig.cvd_pct || 50);
   const top10 = Number(sig.top10_pct ?? -1);
   const top10Text = top10 >= 0 ? `${top10.toFixed(1)}%` : 'н/д';
   const devText = sig.dev_status || 'н/д';
-  const smartLine = smarts > 0
-    ? `🧠 Смарты внутри: <b>${smarts}</b>${sig.smart_summary ? ` (${escapeHtml(sig.smart_summary.slice(0, 80))})` : ''}`
-    : `🧠 Смарты внутри: 0`;
+  const smartLine = holdingSmarts > 0
+    ? `🧠 Смарты держат: <b>${holdingSmarts}</b>${sig.smart_summary ? ` (${escapeHtml(sig.smart_summary.slice(0, 80))})` : ''}`
+    : (smarts > 0
+      ? `🧠 Смарты: <b>0 держат</b> (вышли: ${smarts})`
+      : `🧠 Смарты внутри: 0`);
 
-  const isWf = sig.stream === 'wallet' || sig.stream === 'wallet_first';
+  const isWf = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && holdingSmarts > 0;
   const headerTag = isWf
     ? '🚨 <b>WALLET-FIRST</b>'
-    : (smarts > 0 && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>');
+    : (holdingSmarts > 0 && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>');
 
   const lines = [
     `${headerTag} • ${chainBadge}`,
@@ -327,7 +347,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     if (!mint || isPurged(mint)) continue;
 
     const score = Number(sig.score || 0);
-    const smarts = Number(sig.smart_wallets_count || 0);
+    const holdingSmarts = getHoldingSmartCount(sig);
     const liveMcap = Number(sig.mcap || 0);
     const liveLiq = Number(sig.liquidity || 0);
     const liveVol1h = Number(sig.volume_1h || 0);
@@ -340,8 +360,8 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
       ORDER BY created_at DESC LIMIT 1
     `).get(mint, c);
     if (jEntry && Number(jEntry.entry_mcap || 0) > 0 && liveMcap <= Number(jEntry.entry_mcap) * 0.75) continue;
-    const isWalletFirst = sig.stream === 'wallet' || sig.stream === 'wallet_first';
-    const qualifies = isWalletFirst || score >= cfg.minScore || (smarts >= 1 && score >= 55);
+    const isWalletFirst = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && holdingSmarts >= 1;
+    const qualifies = isWalletFirst || score >= cfg.minScore || (holdingSmarts >= 1 && score >= 55);
     if (!qualifies) continue;
 
     const key = `${c}:${mint}:signal`;
