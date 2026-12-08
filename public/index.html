@@ -1590,6 +1590,16 @@ function hydrateChainSlice(target, slice, snapAt, chain = 'solana') {
       lastRunAt: snapAt || slice.radar?.stats?.lastRunAt || target.stats?.lastRunAt || null,
       rejected24h: slice.radar?.stats?.rejected24h || target.stats?.rejected24h || 0
     };
+  } else if (sigs.length && target.signals.length) {
+    // Self-heal any locally overwritten browser-check signal that lost server smart wallets or OHLCV candles
+    const serverByMint = new Map(sigs.map(s => [normAddr(s.mint, c), s]));
+    target.signals = target.signals.map(local => {
+      const srv = serverByMint.get(normAddr(local.mint, c));
+      if (!srv) return local;
+      const lostSmarts = !(local.walletsInside && local.walletsInside.length) && (srv.walletsInside && srv.walletsInside.length > 0);
+      const lostOhlcv = (local.sparkline?.length || 0) < 2 && (srv.sparkline?.length || 0) >= 2;
+      return (lostSmarts || lostOhlcv) ? srv : local;
+    });
   }
   target.signals = (target.signals || []).filter(s => !isPurgedMint(s.mint));
 
