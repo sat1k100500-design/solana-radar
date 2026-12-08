@@ -2006,10 +2006,13 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     } catch {}
   }
 
+  const prevSig = (cs.signals || []).find(s => normAddr(s.mint, c) === mint) || null;
   let maxH = priceUsd, maxIdx = 0;
   ohlcv.forEach((x, i) => { if (Number(x[2] || x[4]) > maxH) { maxH = Number(x[2] || x[4]); maxIdx = i; } });
-  const athMcap = priceUsd > 0 ? mcap * Math.max(1, maxH / priceUsd) : mcap;
-  const ddPct = maxH > 0 ? Number(Math.max(0, ((maxH - priceUsd) / maxH) * 100).toFixed(1)) : 0;
+  let athMcap = priceUsd > 0 ? mcap * Math.max(1, maxH / priceUsd) : mcap;
+  if (prevSig && Number(prevSig.ath_mcap || 0) > athMcap) athMcap = Number(prevSig.ath_mcap);
+  let ddPct = athMcap > 0 && mcap > 0 ? Number(Math.max(0, ((athMcap - mcap) / athMcap) * 100).toFixed(1)) : 0;
+  if (ohlcv.length >= 4 && maxH > 0) ddPct = Number(Math.max(ddPct, ((maxH - priceUsd) / maxH) * 100).toFixed(1));
   const rec = ohlcv.slice(-6);
   const lows = rec.map(x => Number(x[3] || x[4] || priceUsd));
   const closes = rec.map(x => Number(x[4] || priceUsd));
@@ -2022,7 +2025,9 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   const win8 = ohlcv.slice(-8);
   const isStair = win8.length >= 6 && ddPct <= 38 && !isKnife &&
     Math.min(...win8.slice(4).map(x => Number(x[3] || x[4]))) > Math.min(...win8.slice(0, 4).map(x => Number(x[3] || x[4]))) * 1.02;
-  const baseStatus = ohlcv.length < 4 ? 'Мало свечей' : isKnife ? 'Падающий нож' : isRev ? `База после -${Math.round(ddPct)}%` : isStair ? 'Ступеньки вверх' : isStable ? 'Консолидация' : 'Волатильно';
+  const baseStatus = ohlcv.length < 4
+    ? (prevSig?.base_status || 'Мало свечей')
+    : isKnife ? 'Падающий нож' : isRev ? `База после -${Math.round(ddPct)}%` : isStair ? 'Ступеньки вверх' : isStable ? 'Консолидация' : 'Волатильно';
 
   const tf = analyzeTradesBrowser(rawTrades);
   if (rawTrades.length === 0) {
@@ -2089,6 +2094,16 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     }
   }
 
+  // Preserve server-verified Helius/Gecko smart wallets when browser fetch gets 0 trades (CORS/429)
+  if (wInside.length === 0 && Array.isArray(prevSig?.walletsInside) && prevSig.walletsInside.length > 0) {
+    wInside.push(...prevSig.walletsInside);
+    trackedCount = Math.max(trackedCount, Number(prevSig.smart_wallets_count || prevSig.walletsInside.length));
+    holdCount = Math.max(holdCount, prevSig.walletsInside.filter(w => w.ok).length);
+  }
+  if (rawTrades.length === 0 && prevSig && Number(prevSig.wash_filtered || 0) > 0) {
+    tf.washCut = Number(prevSig.wash_filtered);
+  }
+
   const rejs = [];
   const ch6h = Number(pair.priceChange?.h6 || 0);
   const ch24h = Number(pair.priceChange?.h24 || 0);
@@ -2149,7 +2164,8 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     }
     safeSc = Math.max(10, Math.min(100, sc));
   }
-  const structSc = isRev ? 86 : isStair ? 82 : isStable ? 68 : isKnife ? 20 : 50;
+  const prevStruct = ohlcv.length < 4 ? Number(prevSig?.pillars?.[3]?.val || 0) : 0;
+  const structSc = prevStruct > 0 ? prevStruct : (isRev ? 86 : isStair ? 82 : isStable ? 68 : isKnife ? 20 : 50);
   const score = Math.round(smartSc * 0.35 + volSc * 0.25 + safeSc * 0.25 + structSc * 0.15);
 
   let stream = 'reversal', stream_label = 'Reversal -60..80%';
@@ -2159,8 +2175,11 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   else if (!isRev) { stream = 'staircase'; stream_label = 'Mid-Cap Pulse'; }
 
   const step = Math.max(1, Math.floor(ohlcv.length / 22));
-  const spark = ohlcv.filter((_, i) => i % step === 0).map(x => Number(x[4] || 0));
-  if (priceUsd) spark.push(priceUsd);
+  let spark = ohlcv.filter((_, i) => i % step === 0).map(x => Number(x[4] || 0));
+  if (spark.length < 2 && Array.isArray(prevSig?.sparkline) && prevSig.sparkline.length >= 2) {
+    spark = [...prevSig.sparkline];
+  }
+  if (priceUsd && spark[spark.length - 1] !== priceUsd) spark.push(priceUsd);
 
   const status = rejs.length ? 'REJECTED' : 'ACTIVE';
   const smartSummary = trackedCount
