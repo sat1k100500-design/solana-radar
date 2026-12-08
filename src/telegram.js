@@ -328,6 +328,10 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
 
     const score = Number(sig.score || 0);
     const smarts = Number(sig.smart_wallets_count || 0);
+    const liveMcap = Number(sig.mcap || 0);
+    const liveLiq = Number(sig.liquidity || 0);
+    const liveVol1h = Number(sig.volume_1h || 0);
+    if (liveMcap < 25000 || liveLiq < 6000 || liveVol1h < 500) continue;
     const isWalletFirst = sig.stream === 'wallet' || sig.stream === 'wallet_first';
     const qualifies = isWalletFirst || score >= cfg.minScore || (smarts >= 1 && score >= 55);
     if (!qualifies) continue;

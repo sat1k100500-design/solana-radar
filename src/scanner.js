@@ -521,6 +521,7 @@ async function runMarketScan(chain = 'solana') {
     }
 
     recalculateKeylessWallets(c);
+    await pruneDeadActiveSignals(c);
 
     lastScanStatsByChain[c] = {
       lastRunAt: Date.now(),
@@ -542,8 +543,86 @@ async function runMarketScan(chain = 'solana') {
   }
 }
 
+/**
+ * Checks all currently ACTIVE signals on a chain against live DexScreener prices
+ * and automatically demotes rugged/dead tokens (low MCap, drained liquidity, dead volume)
+ * to REJECTED so they never clutter the live Radar tab (while staying in Journal stats).
+ */
+async function pruneDeadActiveSignals(chain = 'solana') {
+  const c = normalizeChain(chain);
+  const settings = getSettings();
+  const minLiveMcap = Math.max(20000, Number(settings.minMcap || 80000) * 0.35);
+  const minLiveLiq = Math.max(5000, Number(settings.minLiquidity || 25000) * 0.25);
+
+  const activeRows = db.prepare(`
+    SELECT mint, symbol, mcap, liquidity, volume_1h
+    FROM signals
+    WHERE COALESCE(chain, 'solana') = ? AND status = 'ACTIVE'
+    ORDER BY updated_at DESC
+    LIMIT 60
+  `).all(c);
+
+  if (!activeRows.length) return 0;
+
+  const mints = activeRows.map((r) => normalizeAddress(r.mint, c)).filter(Boolean);
+  let dexMap = new Map();
+  try {
+    dexMap = await getDexTokensBatch(mints, c);
+  } catch {
+    return 0;
+  }
+
+  const ruggedMints = new Set(
+    db.prepare(`
+      SELECT mint FROM signal_journal
+      WHERE COALESCE(chain, 'solana') = ?
+        AND (verdict LIKE '%RUG%' OR max_dd_pct <= -90)
+    `).all(c).map((r) => normalizeAddress(r.mint, c))
+  );
+
+  const demoteStmt = db.prepare(`
+    UPDATE signals SET
+      mcap = ?, price_usd = ?, liquidity = ?, volume_1h = ?,
+      status = 'REJECTED', reject_reason = ?, updated_at = ?
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+  `);
+  const updateLiveStmt = db.prepare(`
+    UPDATE signals SET
+      mcap = ?, price_usd = ?, liquidity = ?, volume_1h = ?
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+  `);
+
+  const now = Date.now();
+  let demoted = 0;
+  for (const row of activeRows) {
+    const cleanMint = normalizeAddress(row.mint, c);
+    const pair = dexMap.get(cleanMint);
+    const curMcap = Number(pair?.marketCap || pair?.fdv || row.mcap || 0);
+    const curPrice = Number(pair?.priceUsd || 0);
+    const curLiq = pair ? Number(pair.liquidity?.usd || 0) : Number(row.liquidity || 0);
+    const curVol1h = pair ? Number(pair.volume?.h1 || 0) : Number(row.volume_1h || 0);
+    const isRug = ruggedMints.has(cleanMint) || (curLiq < 1000 && curMcap < 15000);
+    const isDead = isRug || curMcap < minLiveMcap || curLiq < minLiveLiq || curVol1h < 500;
+
+    if (isDead) {
+      const reason = isRug
+        ? '💀 RUG -90% (умер после колла)'
+        : `💀 Умер (MCap $${Math.round(curMcap / 1000)}K / Liq $${Math.round(curLiq / 1000)}K / Vol1h $${Math.round(curVol1h)})`;
+      demoteStmt.run(curMcap, curPrice, curLiq, curVol1h, reason, now, cleanMint, c);
+      demoted++;
+    } else if (pair) {
+      updateLiveStmt.run(curMcap, curPrice, curLiq, curVol1h, cleanMint, c);
+    }
+  }
+  return demoted;
+}
+
 function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solana') {
   const c = normalizeChain(chain);
+  const settings = getSettings();
+  const minLiveMcap = Math.max(20000, Number(settings.minMcap || 80000) * 0.35);
+  const minLiveLiq = Math.max(5000, Number(settings.minLiquidity || 25000) * 0.25);
+
   const cutoff = Date.now() - 24 * 3600 * 1000;
   let sql = `SELECT * FROM signals WHERE COALESCE(chain, 'solana') = ? AND updated_at >= ?`;
   const params = [c, cutoff];
@@ -556,11 +635,28 @@ function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solan
   }
   sql += ` ORDER BY status ASC, score DESC, updated_at DESC LIMIT 40`;
 
-  const rows = db.prepare(sql).all(...params).map((r) => {
+  const ruggedMints = new Set(
+    db.prepare(`
+      SELECT mint FROM signal_journal
+      WHERE COALESCE(chain, 'solana') = ?
+        AND (verdict LIKE '%RUG%' OR max_dd_pct <= -90)
+    `).all(c).map((r) => normalizeAddress(r.mint, c))
+  );
+
+  let rows = db.prepare(sql).all(...params).map((r) => {
     let payload = {};
     try { payload = JSON.parse(r.payload_json || '{}'); } catch {}
-    return { ...r, ...payload, chain: c, payload_json: undefined };
+    const cleanMint = normalizeAddress(r.mint, c);
+    const isRug = ruggedMints.has(cleanMint);
+    const isDead = isRug || Number(r.mcap || 0) < minLiveMcap || Number(r.liquidity || 0) < minLiveLiq || Number(r.volume_1h || 0) < 500;
+    const status = (r.status === 'ACTIVE' && isDead) ? 'REJECTED' : r.status;
+    const rejectReason = r.reject_reason || (isRug ? '💀 RUG -90% (умер после колла)' : (isDead ? '💀 Умер (низкая капа/ликва/объем)' : null));
+    return { ...r, ...payload, status, reject_reason: rejectReason, chain: c, payload_json: undefined };
   });
+
+  if (!includeRejected) {
+    rows = rows.filter((r) => r.status === 'ACTIVE');
+  }
 
   const rejected24h = db.prepare(`
     SELECT COUNT(*) AS cnt FROM signals
@@ -640,6 +736,7 @@ async function checkSingleToken(rawInput, preferredChain = 'solana') {
 
 module.exports = {
   runMarketScan,
+  pruneDeadActiveSignals,
   getRadarSignals,
   checkSingleToken,
   isScanRunning: (chain = 'solana') => Boolean(scanInProgressByChain[normalizeChain(chain)])

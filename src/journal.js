@@ -1,4 +1,4 @@
-const { db, addLog } = require('./db');
+const { db, getSettings, addLog } = require('./db');
 const { CHAIN_META, PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
 const { getDexTokensBatch, getGeckoOhlcv } = require('./providers');
 
@@ -189,6 +189,21 @@ async function updateJournalOutcomes(chainFilter = null) {
       updated_at = ?
     WHERE mint = ? AND COALESCE(chain, 'solana') = ?
   `);
+  const demoteDeadSignalStmt = db.prepare(`
+    UPDATE signals SET
+      mcap = ?,
+      price_usd = ?,
+      liquidity = ?,
+      volume_1h = ?,
+      status = 'REJECTED',
+      reject_reason = ?,
+      updated_at = ?
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+  `);
+
+  const settings = getSettings();
+  const minLiveMcap = Math.max(20000, Number(settings.minMcap || 80000) * 0.35);
+  const minLiveLiq = Math.max(5000, Number(settings.minLiquidity || 25000) * 0.25);
 
   let updated = 0;
   for (const [c, rows] of byChain.entries()) {
@@ -254,7 +269,15 @@ async function updateJournalOutcomes(chainFilter = null) {
       if (pair) {
         const liveLiq = Number(pair.liquidity?.usd || 0);
         const liveVol1h = Number(pair.volume?.h1 || 0);
-        syncSignalLiveStmt.run(curMcap, curPrice, liveLiq, liveVol1h, now, cleanMint, c);
+        const isDeadSignal = isRugged || curMcap < minLiveMcap || liveLiq < minLiveLiq || liveVol1h < 500;
+        if (isDeadSignal) {
+          const reason = isRugged
+            ? '💀 RUG -90% (умер после колла)'
+            : `💀 Умер (MCap $${Math.round(curMcap / 1000)}K / Liq $${Math.round(liveLiq / 1000)}K / Vol1h $${Math.round(liveVol1h)})`;
+          demoteDeadSignalStmt.run(curMcap, curPrice, liveLiq, liveVol1h, reason, now, cleanMint, c);
+        } else {
+          syncSignalLiveStmt.run(curMcap, curPrice, liveLiq, liveVol1h, now, cleanMint, c);
+        }
       }
       updated++;
     }
