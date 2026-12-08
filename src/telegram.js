@@ -331,7 +331,15 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const liveMcap = Number(sig.mcap || 0);
     const liveLiq = Number(sig.liquidity || 0);
     const liveVol1h = Number(sig.volume_1h || 0);
+    const liveChg1h = Number(sig.price_change_1h || 0);
     if (liveMcap < 25000 || liveLiq < 6000 || liveVol1h < 500) continue;
+    if (liveChg1h <= -20) continue;
+    const jEntry = db.prepare(`
+      SELECT entry_mcap FROM signal_journal
+      WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+      ORDER BY created_at DESC LIMIT 1
+    `).get(mint, c);
+    if (jEntry && Number(jEntry.entry_mcap || 0) > 0 && liveMcap <= Number(jEntry.entry_mcap) * 0.75) continue;
     const isWalletFirst = sig.stream === 'wallet' || sig.stream === 'wallet_first';
     const qualifies = isWalletFirst || score >= cfg.minScore || (smarts >= 1 && score >= 55);
     if (!qualifies) continue;

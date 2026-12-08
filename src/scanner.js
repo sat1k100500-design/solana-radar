@@ -644,23 +644,79 @@ function getRadarSignals(filter = 'all', includeRejected = false, chain = 'solan
   }
   sql += ` ORDER BY status ASC, score DESC, updated_at DESC LIMIT 40`;
 
-  const ruggedMints = new Set(
-    db.prepare(`
-      SELECT mint FROM signal_journal
-      WHERE COALESCE(chain, 'solana') = ?
-        AND (verdict LIKE '%RUG%' OR max_dd_pct <= -90)
-    `).all(c).map((r) => normalizeAddress(r.mint, c))
-  );
+  const journalRows = db.prepare(`
+    SELECT mint, entry_mcap, verdict, max_dd_pct, created_at FROM signal_journal
+    WHERE COALESCE(chain, 'solana') = ?
+    ORDER BY created_at DESC
+  `).all(c);
+  const ruggedMints = new Set();
+  const entryMcapByMint = new Map();
+  for (const jr of journalRows) {
+    const cm = normalizeAddress(jr.mint, c);
+    if (String(jr.verdict || '').includes('RUG') || Number(jr.max_dd_pct || 0) <= -90) {
+      ruggedMints.add(cm);
+    }
+    if (!entryMcapByMint.has(cm) && Number(jr.entry_mcap || 0) > 0) {
+      entryMcapByMint.set(cm, Number(jr.entry_mcap));
+    }
+  }
+
+  function computeLiveScore(baseScore, entryMcap, liveMcap, priceChange1h = 0) {
+    const orig = Math.max(0, Math.min(100, Math.round(Number(baseScore || 0))));
+    if (!entryMcap || entryMcap <= 0 || !liveMcap || liveMcap <= 0) {
+      return { liveScore: orig, callScore: orig, callChangePct: 0 };
+    }
+    const callChangePct = ((liveMcap - entryMcap) / entryMcap) * 100;
+    let s = orig;
+    if (callChangePct <= -65) s = Math.min(42, s - 42);
+    else if (callChangePct <= -50) s = Math.min(52, s - 28);
+    else if (callChangePct <= -35) s = Math.min(64, s - 16);
+    else if (callChangePct <= -20) s = s - 8;
+    if (Number(priceChange1h || 0) <= -30) s -= 10;
+    return {
+      liveScore: Math.max(5, Math.min(100, Math.round(s))),
+      callScore: orig,
+      callChangePct: Number(callChangePct.toFixed(1))
+    };
+  }
 
   let rows = db.prepare(sql).all(...params).map((r) => {
     let payload = {};
     try { payload = JSON.parse(r.payload_json || '{}'); } catch {}
     const cleanMint = normalizeAddress(r.mint, c);
     const isRug = ruggedMints.has(cleanMint);
-    const isDead = isRug || Number(r.mcap || 0) < minLiveMcap || Number(r.liquidity || 0) < minLiveLiq || Number(r.volume_1h || 0) < 500;
+    const liveMcap = Number(r.mcap || 0);
+    const entryMcap = entryMcapByMint.get(cleanMint) || 0;
+    const { liveScore, callScore, callChangePct } = computeLiveScore(r.score, entryMcap, liveMcap, r.price_change_1h);
+    const isDumpedFromCall = entryMcap > 0 && liveMcap > 0 && callChangePct <= -60;
+    const isDead = isRug || isDumpedFromCall || liveMcap < minLiveMcap || Number(r.liquidity || 0) < minLiveLiq || Number(r.volume_1h || 0) < 500;
     const status = (r.status === 'ACTIVE' && isDead) ? 'REJECTED' : r.status;
-    const rejectReason = r.reject_reason || (isRug ? '💀 RUG -90% (умер после колла)' : (isDead ? '💀 Умер (низкая капа/ликва/объем)' : null));
-    return { ...r, ...payload, status, reject_reason: rejectReason, chain: c, payload_json: undefined };
+    const rejectReason = r.reject_reason || (
+      isRug
+        ? '💀 RUG -90% (умер после колла)'
+        : isDumpedFromCall
+          ? `📉 Слив ${Math.round(callChangePct)}% от кола ($${Math.round(entryMcap / 1000)}K → $${Math.round(liveMcap / 1000)}K)`
+          : (isDead ? '💀 Умер (низкая капа/ликва/объем)' : null)
+    );
+    return {
+      ...r,
+      ...payload,
+      score: liveScore,
+      call_score: callScore,
+      call_change_pct: callChangePct,
+      status,
+      reject_reason: rejectReason,
+      chain: c,
+      payload_json: undefined
+    };
+  });
+
+  rows.sort((a, b) => {
+    const sa = a.status === 'ACTIVE' ? 0 : 1;
+    const sb = b.status === 'ACTIVE' ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    if (b.score !== a.score) return b.score - a.score;
+    return (b.updated_at || 0) - (a.updated_at || 0);
   });
 
   if (!includeRejected) {

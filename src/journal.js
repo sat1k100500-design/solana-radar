@@ -186,6 +186,7 @@ async function updateJournalOutcomes(chainFilter = null) {
       price_usd = ?,
       liquidity = ?,
       volume_1h = ?,
+      price_change_1h = ?,
       updated_at = ?
     WHERE mint = ? AND COALESCE(chain, 'solana') = ?
   `);
@@ -195,6 +196,7 @@ async function updateJournalOutcomes(chainFilter = null) {
       price_usd = ?,
       liquidity = ?,
       volume_1h = ?,
+      price_change_1h = ?,
       status = 'REJECTED',
       reject_reason = ?,
       updated_at = ?
@@ -269,14 +271,18 @@ async function updateJournalOutcomes(chainFilter = null) {
       if (pair) {
         const liveLiq = Number(pair.liquidity?.usd || 0);
         const liveVol1h = Number(pair.volume?.h1 || 0);
-        const isDeadSignal = isRugged || curMcap < minLiveMcap || liveLiq < minLiveLiq || liveVol1h < 500;
+        const liveChg1h = Number(pair.priceChange?.h1 || 0);
+        const isDumpedFromCall = curDdPct <= -60;
+        const isDeadSignal = isRugged || isDumpedFromCall || curMcap < minLiveMcap || liveLiq < minLiveLiq || liveVol1h < 500;
         if (isDeadSignal) {
           const reason = isRugged
             ? '💀 RUG -90% (умер после колла)'
-            : `💀 Умер (MCap $${Math.round(curMcap / 1000)}K / Liq $${Math.round(liveLiq / 1000)}K / Vol1h $${Math.round(liveVol1h)})`;
-          demoteDeadSignalStmt.run(curMcap, curPrice, liveLiq, liveVol1h, reason, now, cleanMint, c);
+            : isDumpedFromCall
+              ? `📉 Слив ${Math.round(curDdPct)}% от кола ($${Math.round(entry / 1000)}K → $${Math.round(curMcap / 1000)}K)`
+              : `💀 Умер (MCap $${Math.round(curMcap / 1000)}K / Liq $${Math.round(liveLiq / 1000)}K / Vol1h $${Math.round(liveVol1h)})`;
+          demoteDeadSignalStmt.run(curMcap, curPrice, liveLiq, liveVol1h, liveChg1h, reason, now, cleanMint, c);
         } else {
-          syncSignalLiveStmt.run(curMcap, curPrice, liveLiq, liveVol1h, now, cleanMint, c);
+          syncSignalLiveStmt.run(curMcap, curPrice, liveLiq, liveVol1h, liveChg1h, now, cleanMint, c);
         }
       }
       updated++;

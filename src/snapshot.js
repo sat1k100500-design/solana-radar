@@ -338,7 +338,7 @@ function hydrateDbFromSnapshot() {
       };
       const info = insSignal.run(
         nm, s.pool_address || '', s.symbol || '', s.name || s.symbol || '', s.dex_id || '',
-        s.stream || '', s.stream_label || '', Number(s.score || 0),
+        s.stream || '', s.stream_label || '', Number(s.call_score ?? s.score ?? 0),
         Number(s.mcap || 0), Number(s.ath_mcap || s.mcap || 0), Number(s.drawdown_pct || 0),
         Number(s.liquidity || 0), Number(s.volume_5m || 0), Number(s.volume_1h || 0), Number(s.volume_24h || 0),
         Number(s.price_usd || 0), Number(s.price_change_1h || 0), Number(s.price_change_6h || 0),

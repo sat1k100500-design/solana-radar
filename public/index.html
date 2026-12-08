@@ -2449,6 +2449,7 @@ async function refreshBrowserJournalPrices(existingMap = null, chain = activeCha
     if (liveLiq > 0) s.liquidity = liveLiq;
     const liveVol = Number(p.volume?.h1 || 0);
     if (liveVol >= 0) s.volume_1h = liveVol;
+    if (p.priceChange && p.priceChange.h1 != null) s.price_change_1h = Number(p.priceChange.h1 || 0);
     s.updated_at = now;
   }
 
@@ -2523,6 +2524,29 @@ async function refreshBrowserJournalPrices(existingMap = null, chain = activeCha
   return upd;
 }
 
+function computeLiveScoreBrowser(s, j) {
+  const callScore = Math.max(0, Math.min(100, Math.round(Number(s.call_score ?? s.score ?? 0))));
+  const entryMcap = j ? Number(j.entry_mcap || 0) : 0;
+  const liveMcap = (j && Number(j.current_mcap || 0) > 0 && Number(j.updated_at || 0) >= Number(s.updated_at || 0))
+    ? Number(j.current_mcap)
+    : Number(s.mcap || j?.current_mcap || 0);
+  if (!entryMcap || entryMcap <= 0 || !liveMcap || liveMcap <= 0) {
+    return { liveScore: callScore, callScore, callChangePct: 0 };
+  }
+  const callChangePct = ((liveMcap - entryMcap) / entryMcap) * 100;
+  let score = callScore;
+  if (callChangePct <= -65) score = Math.min(42, score - 42);
+  else if (callChangePct <= -50) score = Math.min(52, score - 28);
+  else if (callChangePct <= -35) score = Math.min(64, score - 16);
+  else if (callChangePct <= -20) score = score - 8;
+  if (Number(s.price_change_1h || 0) <= -30) score -= 10;
+  return {
+    liveScore: Math.max(5, Math.min(100, Math.round(score))),
+    callScore,
+    callChangePct: Number(callChangePct.toFixed(1))
+  };
+}
+
 function getDeadSignalReasonBrowser(s, j, cfg = DEFAULT_CFG) {
   const minLiveMcap = Math.max(20000, Number(cfg?.minMcap || 80000) * 0.35);
   const minLiveLiq = Math.max(5000, Number(cfg?.minLiquidity || 25000) * 0.25);
@@ -2532,12 +2556,14 @@ function getDeadSignalReasonBrowser(s, j, cfg = DEFAULT_CFG) {
     : Number(s.mcap || j?.current_mcap || 0);
   const liq = Number(s.liquidity || 0);
   const vol1h = Number(s.volume_1h || 0);
+  const callChangePct = (entryMcap > 0 && liveMcap > 0) ? ((liveMcap - entryMcap) / entryMcap) * 100 : 0;
   const isRug = Boolean(
     (j && (j.is_rugged || isRugEntryBrowser(j))) ||
     (entryMcap > 0 && liveMcap > 0 && liveMcap <= entryMcap * 0.10) ||
     (liq < 1000 && liveMcap < 15000)
   );
   if (isRug) return '💀 RUG -90% (умер после колла)';
+  if (entryMcap > 0 && liveMcap > 0 && callChangePct <= -60) return `📉 Слив ${Math.round(callChangePct)}% от кола (${fmtUsd(entryMcap)} → ${fmtUsd(liveMcap)})`;
   if (liveMcap > 0 && liveMcap < minLiveMcap) return `💀 Умер (MCap ${fmtUsd(liveMcap)})`;
   if (liq > 0 && liq < minLiveLiq) return `💀 Умер (Ликва ${fmtUsd(liq)})`;
   if (vol1h < 500) return `💀 Умер (Объем 1ч ${fmtUsd(vol1h)})`;
@@ -2595,11 +2621,20 @@ function buildBrowserState(chain = activeChain) {
   const jByMint = new Map((cs.journal || []).map(e => [normAddr(e.mint, c), e]));
   const normalizedSigs = (cs.signals || []).map(s => {
     const j = jByMint.get(normAddr(s.mint, c));
+    const { liveScore, callScore, callChangePct } = computeLiveScoreBrowser(s, j);
     const deadReason = getDeadSignalReasonBrowser(s, j, cfg);
-    if (deadReason && s.status === 'ACTIVE') {
-      return { ...s, status: 'REJECTED', reject_reason: s.reject_reason || deadReason };
+    const next = { ...s, score: liveScore, call_score: callScore, call_change_pct: callChangePct };
+    if (deadReason && next.status === 'ACTIVE') {
+      next.status = 'REJECTED';
+      next.reject_reason = next.reject_reason || deadReason;
     }
-    return s;
+    return next;
+  }).sort((a, b) => {
+    const sa = a.status === 'ACTIVE' ? 0 : 1;
+    const sb = b.status === 'ACTIVE' ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    if (b.score !== a.score) return b.score - a.score;
+    return (b.updated_at || 0) - (a.updated_at || 0);
   });
   const sigs = normalizedSigs.filter(s => {
     if (radarFilter === 'fav') return favSet.has(s.mint);
@@ -2994,7 +3029,10 @@ function renderRadar() {
       liveStatusBadge = `<span class="badge b-danger">${Math.round((liveX - 1) * 100)}% от кола</span>`;
     }
 
-    const scoreCls = s.score >= 78 ? 'score-high' : s.score >= 60 ? 'score-mid' : 'score-low';
+    const scoreCls = s.score >= 70 ? 'score-high' : s.score >= 55 ? 'score-mid' : 'score-low';
+    const scoreWas = (s.call_score && s.call_score > s.score)
+      ? `<span style="opacity:.72;font-weight:500;font-size:10px;margin-left:4px">(был ${s.call_score})</span>`
+      : '';
     const cvdCls = s.cvd_pct >= 58 ? 'text-success' : s.cvd_pct < 45 ? 'text-danger' : 'text-warning';
     const dexHref = s.dexUrl || `https://dexscreener.com/${meta.dex}/${s.mint}`;
     const gmgnHref = `https://gmgn.ai/${meta.gmgn}/token/${s.mint}`;
@@ -3023,7 +3061,7 @@ function renderRadar() {
           </div>
           <div style="display:flex;align-items:center;gap:6px" onclick="event.stopPropagation()">
             <button class="btn sm" type="button" title="${fav ? 'Убрать из избранного' : 'В избранное'}" style="${fav ? 'color:var(--warning);border-color:rgba(255,149,0,0.45);background:var(--warning-soft)' : ''}" onclick="toggleFavoriteToken('${s.mint}', '${symSafe}')">${fav ? '★' : '☆'}</button>
-            <span class="score-pill ${scoreCls}">SCORE ${s.score}</span>
+            <span class="score-pill ${scoreCls}">SCORE ${s.score}${scoreWas}</span>
           </div>
         </div>
         <div class="sig-metrics">
