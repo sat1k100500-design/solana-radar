@@ -3,7 +3,13 @@ name: Radar 24/7 Auto-Scan
 on:
   schedule:
     - cron: '*/15 * * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      send_test_ping:
+        description: 'Send Telegram connection test ping'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -35,9 +41,12 @@ jobs:
           restore-keys: |
             radar-db-
 
-      - name: Run 24/7 market scan, OHLCV peaks & smart wallet audit
+      - name: Run 24/7 market scan, OHLCV peaks, smart wallets & Telegram alerts
         env:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TG_SEND_TEST_PING: ${{ github.event.inputs.send_test_ping || 'false' }}
         run: node src/cronScan.js
 
       - name: Commit & publish updated snapshot

@@ -5,6 +5,7 @@ const { getRadarSignals } = require('./scanner');
 const { getWalletStatsAndList } = require('./walletEngine');
 const { getJournalSummary } = require('./journal');
 const { PURGED_MINTS, normalizeAddress, normalizeChain } = require('./config');
+const { exportTgAlertKeys, hydrateTgAlertKeys } = require('./telegram');
 
 const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
 const SNAPSHOT_JSON_PATH = path.join(__dirname, '..', 'public', 'snapshot.json');
@@ -45,6 +46,7 @@ function buildFullSnapshot() {
       heliusConfigured: Boolean(s.heliusApiKey),
       heliusApiKey: ''
     },
+    tgNotified: exportTgAlertKeys(300),
     logs: getLogs(50),
     snapshotAt: Date.now()
   };
@@ -368,7 +370,8 @@ function hydrateDbFromSnapshot() {
     }
   }
 
-  return { restored: true, preDedup, jInserted, jMerged, sCount, wCount };
+  const tgRestored = hydrateTgAlertKeys(snap.tgNotified);
+  return { restored: true, preDedup, jInserted, jMerged, sCount, wCount, tgRestored };
 }
 
 /**

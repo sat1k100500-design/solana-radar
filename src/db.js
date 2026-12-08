@@ -149,6 +149,11 @@ db.exec(`
     message TEXT NOT NULL,
     ts INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS tg_alerts (
+    alert_key TEXT PRIMARY KEY,
+    sent_at INTEGER NOT NULL
+  );
 `);
 
 // Safe migrations for existing DB files

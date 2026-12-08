@@ -7,6 +7,7 @@ const { runMarketScan } = require('./scanner');
 const { updateJournalOutcomes, purgeDangerousJournalEntries } = require('./journal');
 const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
 const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
+const { dispatchTelegramAlerts } = require('./telegram');
 
 const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
 const SNAPSHOT_JSON_PATH = path.join(__dirname, '..', 'public', 'snapshot.json');
@@ -70,18 +71,32 @@ async function main() {
     console.error('[cron] Wallet discovery (bsc) failed:', err?.message || err);
   }
 
+  try {
+    const sendPing = String(process.env.TG_SEND_TEST_PING || '').toLowerCase() === 'true';
+    const tgRes = await dispatchTelegramAlerts({ sendPing });
+    console.log('[cron] Telegram alerts:', JSON.stringify(tgRes));
+  } catch (err) {
+    console.error('[cron] Telegram alerts failed:', err?.message || err);
+  }
+
   const ok = embedSnapshotIntoHtml();
   if (!ok) {
     throw new Error('embedSnapshotIntoHtml() returned false');
   }
 
-  // Strict leak guard: ensure HELIUS_API_KEY never appears in public files
-  if (hasHelius && settings.heliusApiKey.length >= 12) {
-    const key = settings.heliusApiKey;
+  // Strict leak guard: ensure secrets NEVER appear in public files
+  const secretsToGuard = [
+    ['HELIUS_API_KEY', hasHelius ? settings.heliusApiKey : ''],
+    ['TG_BOT_TOKEN', String(process.env.TG_BOT_TOKEN || '').trim()]
+  ].filter(([, val]) => val && val.length >= 12);
+
+  if (secretsToGuard.length) {
     const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
     const json = fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8');
-    if (html.includes(key) || json.includes(key)) {
-      throw new Error('SECURITY ABORT: HELIUS_API_KEY detected in public snapshot output!');
+    for (const [name, val] of secretsToGuard) {
+      if (html.includes(val) || json.includes(val)) {
+        throw new Error(`SECURITY ABORT: ${name} detected in public snapshot output!`);
+      }
     }
   }
 
