@@ -404,8 +404,15 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     }
 
     if (highestNewMilestone > 0) {
-      // On first-ever run, baseline existing milestones silently without spamming old hits
-      if (isFirstEverRun) {
+      const entryMcap = Number(row.entry_mcap || 0);
+      const curMcap = Number(row.current_mcap || 0);
+      const alreadyDeadOrDumped =
+        String(row.verdict || '').includes('RUG') ||
+        Number(row.max_dd_pct || 0) <= -90 ||
+        (entryMcap > 0 && curMcap > 0 && curMcap < entryMcap * 1.15);
+
+      // Silently mark milestones on first run or if token spiked & already crashed before cron saw it
+      if (isFirstEverRun || alreadyDeadOrDumped) {
         for (const k of keysToMark) markAlertSent(k, now);
         continue;
       }

@@ -177,8 +177,9 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(mint, mcap, priceUsd, liquidity, vol1h, totalHolders, Date.now(), c);
 
-  // --- Kill-Switch checks (eliminate dead / scam / honeypot tokens) ---
+  // --- Kill-Switch checks (eliminate dead / scam / honeypot / tax-farm / wash-bot tokens) ---
   const rejectReasons = [];
+  const priceChange24h = Number(pair.priceChange?.h24 || 0);
   if (c === 'bsc') {
     if (sec?.isHoneypot) rejectReasons.push('Honeypot (нельзя продать)');
     if (sec?.ownerCanChangeBalance) rejectReasons.push('Owner может менять балансы');
@@ -186,13 +187,21 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     if (sec?.canTakeBack) rejectReasons.push('Может вернуть права владельца');
     if (sec?.transferPausable) rejectReasons.push('Торги можно поставить на паузу');
     if (sec?.cannotSellAll) rejectReasons.push('Нельзя продать 100% токенов');
-    if (sec && (sec.buyTax > 10 || sec.sellTax > 10)) rejectReasons.push(`Высокий налог ${sec.buyTax}%/${sec.sellTax}%`);
+    if (sec && (sec.buyTax > 5 || sec.sellTax > 5 || (sec.buyTax + sec.sellTax) >= 6)) {
+      rejectReasons.push(`Налог-ферма ${sec.buyTax}%/${sec.sellTax}%`);
+    }
     if (sec?.isMintable) rejectReasons.push('Mintable контракт');
     if (sec?.isProxy) rejectReasons.push('Proxy контракт');
     if (sec?.isBlacklisted) rejectReasons.push('Blacklist функция');
   } else {
     if (sec?.mintAuthority) rejectReasons.push('Mint authority active');
     if (sec?.freezeAuthority) rejectReasons.push('Freeze authority active');
+  }
+  if (liquidity > 0 && vol24h / liquidity >= 120) {
+    rejectReasons.push(`Wash-бот объем (Vol24h/Liq ${Math.round(vol24h / liquidity)}x)`);
+  }
+  if (structure.drawdownPct >= 92 || priceChange6h <= -80 || priceChange24h <= -90) {
+    rejectReasons.push(`Slow-rug / краш (${Math.round(Math.min(-structure.drawdownPct, priceChange6h, priceChange24h))}%)`);
   }
   if (sec && sec.top10Pct >= 0 && sec.top10Pct > settings.maxTop10Pct) {
     rejectReasons.push(`Top10 ${sec.top10Pct}% > ${settings.maxTop10Pct}%`);

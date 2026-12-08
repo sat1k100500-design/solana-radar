@@ -77,7 +77,8 @@ const CHAIN_META = {
 
 // Explicitly purged dangerous / scam contracts (never shown in radar or journal history)
 const PURGED_MINTS = new Set([
-  '0xc85f17725c6aa68a873339ee07d01d020af27777' // ALM (BSC): hidden_owner + owner_change_balance
+  '0xc85f17725c6aa68a873339ee07d01d020af27777', // ALM (BSC): hidden_owner + owner_change_balance
+  '0x7ce4fa3ea4a79cc88d400f1e0568e79ce1cce900'  // SI / Super Inu (BSC): 8.2% tax-farm + $55M wash-bot + -99.97% slow-rug
 ]);
 
 function normalizeChain(chain) {
