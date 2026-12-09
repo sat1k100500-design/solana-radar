@@ -31,7 +31,15 @@ jobs:
       - name: Skip if local PC runner is alive
         id: guard
         run: |
-          node -e "const s=require('./public/snapshot.json');const age=(Date.now()-Number(s.snapshotAt||0))/60000;const alive=s.runner==='local'&&age<25;console.log('snapshot runner='+s.runner+' age='+age.toFixed(1)+'min alive='+alive);require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'local_alive='+alive+'\n')"
+          last=$(git log -1 --format=%ct --grep="pc-runner snapshot" origin/main 2>/dev/null || echo 0)
+          last=${last:-0}
+          age=$(( ($(date +%s) - last) / 60 ))
+          echo "last PC-runner snapshot: ${age} min ago"
+          if [ "$last" -gt 0 ] && [ "$age" -lt 25 ]; then
+            echo "local_alive=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "local_alive=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Node.js 22
         if: steps.guard.outputs.local_alive != 'true'
@@ -62,6 +70,13 @@ jobs:
         run: |
           git config user.name "radar-bot[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch -q origin main
+          last=$(git log -1 --format=%ct --grep="pc-runner snapshot" origin/main 2>/dev/null || echo 0)
+          last=${last:-0}
+          if [ "$last" -gt 0 ] && [ $(( $(date +%s) - last )) -lt 1500 ]; then
+            echo "PC runner published during this run; not overwriting its snapshot."
+            exit 0
+          fi
           git add public/snapshot.json public/index.html
           if git diff --cached --quiet; then
             echo "No snapshot changes to commit."
