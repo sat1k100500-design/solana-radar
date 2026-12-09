@@ -1527,6 +1527,14 @@ function isPurgedMint(m) {
 }
 
 function mergeJournalPairMonotonic(a, b, snapAt = 0) {
+  // Local (browser) peak far above the server's OHLCV-verified peak on a rugged token = phantom dust print → trust server
+  const anyRug = String(a.verdict || '').includes('RUG') || String(b.verdict || '').includes('RUG') || Boolean(a.is_rugged || b.is_rugged);
+  if (snapAt && anyRug) {
+    const srvRef = Math.max(Number(b.peak_mcap || 0), Number(b.entry_mcap || 0), Number(a.entry_mcap || 0));
+    if (srvRef > 0 && (Number(a.peak_mcap || 0) > srvRef * 3 || Number(a.current_mcap || 0) > srvRef * 3)) {
+      a = { ...a, peak_mcap: b.peak_mcap, max_x: b.max_x, current_mcap: b.current_mcap, min_mcap: b.min_mcap, max_dd_pct: b.max_dd_pct, is_rugged: 1 };
+    }
+  }
   const aTs = Number(a.created_at || 0);
   const bTs = Number(b.created_at || 0);
   // Keep the earlier original call as canonical entry so a later higher re-entry never erases 2x/3x peaks
@@ -1536,8 +1544,8 @@ function mergeJournalPairMonotonic(a, b, snapAt = 0) {
   const aUpd = Number(a.updated_at || 0);
   const bUpd = Number(b.updated_at || snapAt || 0);
   const curM = Number((bUpd >= aUpd ? b.current_mcap : a.current_mcap) || b.current_mcap || a.current_mcap || entry);
-  const isPhantomRugA = (Number(a.max_x || 1) >= 50 && Number(a.max_dd_pct || 0) <= -95) || String(a.mint || '').toLowerCase() === '0xd6c6b5400bc788d41a91f10bf99cf2f253f0ef32';
-  const isPhantomRugB = (Number(b.max_x || 1) >= 50 && Number(b.max_dd_pct || 0) <= -95) || String(b.mint || '').toLowerCase() === '0xd6c6b5400bc788d41a91f10bf99cf2f253f0ef32';
+  const isPhantomRugA = (Number(a.max_x || 1) >= 50 && (Number(a.max_dd_pct || 0) <= -95 || anyRug)) || String(a.mint || '').toLowerCase() === '0xd6c6b5400bc788d41a91f10bf99cf2f253f0ef32';
+  const isPhantomRugB = (Number(b.max_x || 1) >= 50 && (Number(b.max_dd_pct || 0) <= -95 || anyRug)) || String(b.mint || '').toLowerCase() === '0xd6c6b5400bc788d41a91f10bf99cf2f253f0ef32';
   if (isPhantomRugA || isPhantomRugB) {
     return {
       ...other,
@@ -2440,6 +2448,14 @@ async function runBrowserScan(chain = activeChain) {
   }
 }
 
+// Drained / dust pools: Dexscreener reports absurd MCaps ($45M, $258M) when Liq ≈ $0 — never trust those numbers
+function isPhantomPoolBrowser(p) {
+  if (!p) return false;
+  const liq = Number(p.liquidity?.usd || 0);
+  const mc = Number(p.marketCap || p.fdv || 0);
+  return liq < 500 || (mc > 0 && mc / Math.max(liq, 1) > 500);
+}
+
 function isRugEntryBrowser(e) {
   if (!e) return false;
   if (String(e.verdict || '').includes('RUG')) return true;
@@ -2464,6 +2480,7 @@ function computeOhlcvExtremaBrowser(ohlcv, entryTsMs, curMcap, curPrice, entryMc
   for (const bar of after) {
     const h = Number(bar[2] || 0);
     const l = Number(bar[3] || 0);
+    if (bar.length > 5 && Number(bar[5] || 0) < 100) continue; // dust-trade candle (<$100 vol) = phantom wick
     if (Number.isFinite(h) && h > 0 && h <= maxSane && h > maxHigh) maxHigh = h;
     if (Number.isFinite(l) && l > 0 && l <= maxSane && l < minLow) minLow = l;
   }
@@ -2502,10 +2519,12 @@ async function refreshBrowserJournalPrices(existingMap = null, chain = activeCha
   for (const s of cs.signals) {
     const p = map.get(normAddr(s.mint, c));
     if (!p) continue;
-    const liveMcap = Number(p.marketCap || p.fdv || 0);
+    const phantom = isPhantomPoolBrowser(p);
+    const liveMcap = phantom ? 0 : Number(p.marketCap || p.fdv || 0);
     if (liveMcap > 0) s.mcap = liveMcap;
-    const livePrice = Number(p.priceUsd || 0);
+    const livePrice = phantom ? 0 : Number(p.priceUsd || 0);
     if (livePrice > 0) s.price_usd = livePrice;
+    if (phantom) { s.mcap = 0; s.price_usd = 0; s.liquidity = Number(p.liquidity?.usd || 0); }
     const liveLiq = Number(p.liquidity?.usd || 0);
     if (liveLiq > 0) s.liquidity = liveLiq;
     const liveVol = Number(p.volume?.h1 || 0);
@@ -2523,8 +2542,9 @@ async function refreshBrowserJournalPrices(existingMap = null, chain = activeCha
     const p = map.get(m);
     if (!p) continue;
     const entry = Number(j.entry_mcap || 1);
-    const cm = Number(p.marketCap || p.fdv || j.current_mcap || entry);
-    const curPrice = Number(p.priceUsd || 0);
+    const drained = isPhantomPoolBrowser(p);
+    const cm = drained ? 0 : Number(p.marketCap || p.fdv || j.current_mcap || entry);
+    const curPrice = drained ? 0 : Number(p.priceUsd || 0);
     j.current_mcap = cm;
     j.updated_at = now;
 
@@ -2534,7 +2554,7 @@ async function refreshBrowserJournalPrices(existingMap = null, chain = activeCha
     // Fetch 5m/15m OHLCV candles since entry to capture true ATH peaks between refreshes
     const ageMs = Math.max(0, now - Number(j.created_at || now));
     const poolAddr = p.pairAddress || j.pool_address || cs.signals.find(s => normAddr(s.mint, c) === m)?.pool_address || null;
-    if (poolAddr && ageMs >= 60_000 && ageMs <= 48 * 3600 * 1000 && ohlcvChecked < maxOhlcv) {
+    if (!drained && poolAddr && ageMs >= 60_000 && ageMs <= 48 * 3600 * 1000 && ohlcvChecked < maxOhlcv) {
       ohlcvChecked++;
       try {
         const agg = ageMs <= 8 * 3600 * 1000 ? 5 : 15;
@@ -2555,7 +2575,8 @@ async function refreshBrowserJournalPrices(existingMap = null, chain = activeCha
     j.max_x = Math.max(Number(j.max_x || 1), Number((j.peak_mcap / entry).toFixed(2)));
     j.max_dd_pct = Math.min(Number(j.max_dd_pct || 0), Number((((j.min_mcap - entry) / entry) * 100).toFixed(1)));
     const curDdPct = ((cm - entry) / entry) * 100;
-    const rugged = curDdPct <= -90 || j.max_dd_pct <= -90 || (Number(p.liquidity?.usd || 0) < 500 && cm <= entry * 0.25);
+    if (drained) j.max_dd_pct = -100;
+    const rugged = drained || curDdPct <= -90 || j.max_dd_pct <= -90;
     j.is_rugged = rugged ? 1 : 0;
     if (rugged) {
       if (j.max_x >= 3) j.verdict = '3x → RUG';

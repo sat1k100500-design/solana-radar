@@ -136,6 +136,7 @@ function computeOhlcvExtrema(ohlcv, entryTsMs, curMcap, curPrice, entryMcap, ent
   for (const bar of after) {
     const h = Number(bar[2] || 0);
     const l = Number(bar[3] || 0);
+    if (bar.length > 5 && Number(bar[5] || 0) < 100) continue; // dust-trade candle (<$100 vol) = phantom wick
     if (Number.isFinite(h) && h > 0 && h <= maxSanePrice && h > maxHigh) maxHigh = h;
     if (Number.isFinite(l) && l > 0 && l <= maxSanePrice && l < minLow) minLow = l;
   }
@@ -218,7 +219,9 @@ async function updateJournalOutcomes(chainFilter = null) {
       const pair = dexMap.get(cleanMint);
       const entry = Number(row.entry_mcap || 1);
       const liveLiqVal = pair ? Number(pair.liquidity?.usd || 0) : null;
-      const isDrainedPool = pair && liveLiqVal < 500;
+      const rawMc = Number(pair?.marketCap || pair?.fdv || 0);
+      // Liq ≈ $0 or MCap/Liq > 500 → dust-trade phantom price (e.g. $258M MCap on $0.01 liquidity)
+      const isDrainedPool = pair && (liveLiqVal < 500 || (rawMc > 0 && rawMc / Math.max(liveLiqVal, 1) > 500));
       const rawCurMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || entry);
       // Drained pools (Liq < $500) can display phantom dust-trade MCaps ($100M+); never trust them
       const curMcap = (isDrainedPool && rawCurMcap > entry * 1.5) ? 0 : rawCurMcap;
