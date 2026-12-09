@@ -3403,6 +3403,17 @@ function renderInspector() {
   `;
 }
 
+// Forward record since promotion: buys we watched after the wallet became S/A (+50% before -50% = win)
+function fwdBadge(w) {
+  const wins = Number(w.fwd_wins || 0), losses = Number(w.fwd_losses || 0), flats = Number(w.fwd_flats || 0);
+  const n = wins + losses + flats;
+  if (!n) return (w.tier === 'S' || w.tier === 'A') ? '<div class="text-muted" style="font-size:10px">После повышения: ждём сделок</div>' : '';
+  const st = w.fwd_status;
+  const color = st === 'confirmed' ? 'text-success' : st === 'failed' ? 'text-danger' : 'text-muted';
+  const label = st === 'confirmed' ? ' ✓ подтверждён' : st === 'failed' ? ' ✗ не подтвердился' : (n < 6 ? ' • мало данных' : '');
+  return `<div class="${color}" style="font-size:10px">После повышения: ${wins}✓ ${losses}✗ ${flats}~ из ${n}${label}</div>`;
+}
+
 function renderWallets() {
   const meta = CHAIN_CFG[activeChain];
   const { stats, list } = STATE.wallets;
@@ -3429,6 +3440,7 @@ function renderWallets() {
       <td>
         <div style="font-weight:600;cursor:pointer" onclick="copyText('${w.address}', 'Адрес скопирован')">${w.label || shortAddr(w.address)} ${w.is_manual ? '★' : ''}</div>
         <div class="mono text-muted" style="font-size:10px">${shortAddr(w.address)} • ${w.role}</div>
+        ${fwdBadge(w)}
       </td>
       <td><span class="badge ${w.tier === 'S' ? 'b-wallet' : w.tier === 'CEX' ? 'b-stair' : w.tier === 'A' ? 'b-rev' : 'b-neutral'}">${w.tier === 'CEX' ? 'Fresh CEX' : w.tier === 'WATCH' ? 'Watch' : 'Tier ' + w.tier}</span></td>
       <td class="mono">${w.tokens_hit || 0}</td>

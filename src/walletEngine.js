@@ -1,4 +1,5 @@
 const { db, getSettings, addLog } = require('./db');
+const { recordSmartCall, updateSmartCalls } = require('./smartTrack');
 const { BLACKLIST_MINTS, KNOWN_CEX_WALLETS, CHAIN_META, normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
 const {
   getDexCandidateMints,
@@ -845,7 +846,11 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
     LIMIT ?
   `).all(maxWallets);
 
-  if (!topWallets.length) return { walletsChecked: 0, buysRecorded: 0, discoveredMints: [], convergentMints: [] };
+  if (!topWallets.length) {
+    let fwd = null;
+    try { fwd = await updateSmartCalls(); } catch { /* best-effort */ }
+    return { walletsChecked: 0, buysRecorded: 0, discoveredMints: [], convergentMints: [], fwd };
+  }
 
   const cutoffSec = Math.floor((Date.now() - 6 * 3600 * 1000) / 1000);
   const insertTrade = db.prepare(`
@@ -881,6 +886,7 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
       const transfers = tx.tokenTransfers || [];
 
       let receivedMint = null;
+      let receivedAmt = 0;
       let soldMint = null;
       let stableSpent = 0;
       let stableReceived = 0;
@@ -892,7 +898,11 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
         const isStable = mint === 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' || mint === 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
         if (tf.toUserAccount === w.address) {
           if (isStable) stableReceived += amt;
-          else if (!BLACKLIST_MINTS.has(mint) && !isBlacklistedMint(mint, 'solana')) receivedMint = mint;
+          else if (!BLACKLIST_MINTS.has(mint) && !isBlacklistedMint(mint, 'solana')) {
+            if (receivedMint !== mint) receivedAmt = 0;
+            receivedMint = mint;
+            receivedAmt += amt;
+          }
         } else if (tf.fromUserAccount === w.address) {
           if (isStable) stableSpent += amt;
           else if (!BLACKLIST_MINTS.has(mint) && !isBlacklistedMint(mint, 'solana')) soldMint = mint;
@@ -908,6 +918,9 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
         if (usdEst >= 50) {
           const info = insertTrade.run(`wf:${sig}:${receivedMint.slice(0, 8)}`, w.address, receivedMint, '', 'buy', Number(usdEst.toFixed(2)), tsMs);
           if (info.changes > 0) buysRecorded++;
+          if (solDelta < -0.05) {
+            try { recordSmartCall({ wallet: w.address, tier: w.tier, mint: receivedMint, ts: tsMs, solSpent: -solDelta, tokens: receivedAmt }); } catch { /* tracking is best-effort */ }
+          }
           if (!buyersByMint.has(receivedMint)) buyersByMint.set(receivedMint, new Set());
           buyersByMint.get(receivedMint).add(w.address);
           if (tsMs > newestBuyTs) {
@@ -928,6 +941,11 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
     }
   }
 
+  // Forward track record of promoted wallets (resolve open calls, demote the ones that don't deliver)
+  let fwd = null;
+  try { fwd = await updateSmartCalls(); } catch (e) { addLog('wallets', `Smart forward-track error: ${e.message}`, 'warn'); }
+  if (fwd && fwd.demoted) addLog('wallets', `[SOL] Смарты не подтвердились после повышения: понижено ${fwd.demoted}`, 'warn');
+
   const discoveredMints = [...buyersByMint.keys()];
   const convergentMints = [...buyersByMint.entries()]
     .filter(([, set]) => set.size >= 2)
@@ -940,7 +958,7 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
         (convergentMints.length ? ` (🔥 совпадение 2+ смартов: ${convergentMints.length})` : '')
     );
   }
-  return { walletsChecked, buysRecorded, discoveredMints, convergentMints };
+  return { walletsChecked, buysRecorded, discoveredMints, convergentMints, fwd };
 }
 
 /**
