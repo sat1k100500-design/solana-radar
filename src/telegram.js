@@ -7,6 +7,12 @@ const { getDexTokensBatch } = require('./providers');
 const RADAR_LIVE_URL = process.env.RADAR_PUBLIC_URL || 'https://sat1k100500-design.github.io/solana-radar/';
 const SIGNAL_COOLDOWN_MS = 24 * 3600 * 1000;
 const MILESTONES = [2, 3, 5, 10];
+// Which setups (stream_label) are sent to Telegram. Everything is still scanned & journaled.
+// Override with TG_STREAMS="Staircase,Mid-Cap Pulse" or TG_STREAMS="all".
+const TG_STREAMS = String(process.env.TG_STREAMS || 'Staircase').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+function isTgStream(label) {
+  return TG_STREAMS.includes('all') || TG_STREAMS.includes(String(label || '').trim().toLowerCase());
+}
 
 function getTgConfig() {
   const rawToken = String(process.env.TG_BOT_TOKEN || '').trim().replace(/^['"]|['"]$/g, '');
@@ -364,6 +370,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const c = normalizeChain(sig.chain);
     const mint = normalizeAddress(sig.mint, c);
     if (!mint || isPurged(mint)) continue;
+    if (!isTgStream(sig.stream_label)) continue;
 
     const score = Number(sig.score || 0);
     const sm = getSmartMetrics(sig);
@@ -478,6 +485,9 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const c = normalizeChain(row.chain);
     const mint = normalizeAddress(row.mint, c);
     if (!mint || isPurged(mint)) continue;
+
+    // X-alerts only for allowed setups, or for tokens we already alerted earlier (open positions keep their updates)
+    if (!isTgStream(row.stream_label) && !getAlertRecord(`${c}:${mint}:signal`)) continue;
 
     const maxX = Number(row.max_x || 1);
     let highestNewMilestone = 0;
