@@ -174,6 +174,25 @@ for (const sql of [
   try { db.exec(sql); } catch {}
 }
 
+function migrateStreamLabels() {
+  const { canonStreamLabel } = require('./config');
+  let changed = 0;
+  try {
+    for (const r of db.prepare("SELECT id, stream_label, factors_json FROM signal_journal WHERE stream_label IN ('Staircase','Wallet-First')").all()) {
+      let base = '';
+      try { base = JSON.parse(r.factors_json || '{}').baseStatus || ''; } catch {}
+      const next = canonStreamLabel(r.stream_label, base);
+      if (next !== r.stream_label) changed += db.prepare('UPDATE signal_journal SET stream_label = ? WHERE id = ?').run(next, r.id).changes;
+    }
+    for (const r of db.prepare("SELECT rowid AS rid, stream_label, base_status FROM signals WHERE stream_label IN ('Staircase','Wallet-First')").all()) {
+      const next = canonStreamLabel(r.stream_label, r.base_status);
+      if (next !== r.stream_label) changed += db.prepare('UPDATE signals SET stream_label = ? WHERE rowid = ?').run(next, r.rid).changes;
+    }
+  } catch {}
+  return changed;
+}
+migrateStreamLabels();
+
 function getSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const out = { ...DEFAULT_SETTINGS };
@@ -234,6 +253,7 @@ function getLogs(limit = 60) {
 }
 
 module.exports = {
+  migrateStreamLabels,
   db,
   getSettings,
   saveSettings,

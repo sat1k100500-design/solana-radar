@@ -288,7 +288,10 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   // Stream classification
   let stream = 'reversal';
   let streamLabel = 'Reversal -60..80%';
-  if (smart.holdingCount >= 2 && structure.isReversal) {
+  if (structure.isStaircase && smart.holdingCount >= 1) {
+    stream = 'wallet';
+    streamLabel = 'Восходящий тренд + смарт';
+  } else if (smart.holdingCount >= 2 && structure.isReversal) {
     stream = 'wallet';
     streamLabel = 'Wallet-First + Reversal';
   } else if (smart.holdingCount >= 1) {
@@ -296,7 +299,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     streamLabel = structure.isReversal ? 'Wallet-First + Reversal' : 'Wallet-First';
   } else if (structure.isStaircase) {
     stream = 'staircase';
-    streamLabel = 'Staircase';
+    streamLabel = 'Восходящий тренд';
   } else if (!structure.isReversal) {
     stream = 'staircase';
     streamLabel = 'Mid-Cap Pulse';

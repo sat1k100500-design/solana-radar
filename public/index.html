@@ -1182,7 +1182,7 @@
             <button class="pill-btn" data-filter="fav">★ Избранное</button>
             <button class="pill-btn" data-filter="wallet">Wallet-First</button>
             <button class="pill-btn" data-filter="reversal">Reversal</button>
-            <button class="pill-btn" data-filter="staircase">Staircase</button>
+            <button class="pill-btn" data-filter="uptrend">📈 Восходящий тренд</button>
             <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--fg-muted);cursor:pointer;margin-left:4px;">
               <input type="checkbox" id="chk-show-rejected" /> +отсеянные
             </label>
@@ -1610,6 +1610,18 @@ function mergeJournalPairMonotonic(a, b, snapAt = 0) {
   };
 }
 
+// Old setup names → new ones (localStorage + older snapshots)
+function canonStreamLabelBrowser(label, baseStatus) {
+  const l = String(label || '');
+  if (l === 'Staircase') return 'Восходящий тренд';
+  if (l === 'Wallet-First' && /Ступеньки/i.test(String(baseStatus || ''))) return 'Восходящий тренд + смарт';
+  return l;
+}
+function canonLabelsInPlace(cs) {
+  for (const j of (cs?.journal || [])) j.stream_label = canonStreamLabelBrowser(j.stream_label, j.factors?.baseStatus);
+  for (const s of (cs?.signals || [])) s.stream_label = canonStreamLabelBrowser(s.stream_label, s.base_status);
+}
+
 function hydrateChainSlice(target, slice, snapAt, chain = 'solana') {
   if (!slice) return;
   const c = normChain(chain);
@@ -1682,6 +1694,7 @@ function hydrateChainSlice(target, slice, snapAt, chain = 'solana') {
   }
   target.journal = [...jByMint.values()].sort((a, b) => (b.created_at || 0) - (a.created_at || 0)).slice(0, 150);
   target.favorites = [...new Set([...(target.favorites || []), ...(slice.journal?.favoriteMints || [])].map(m => normAddr(m, c)))].filter(m => !isPurgedMint(m));
+  canonLabelsInPlace(target);
 }
 
 // Browser-mode local state (multi-chain, backed by localStorage with v1 migration)
@@ -2219,9 +2232,10 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   const score = Math.round(smartSc * 0.35 + volSc * 0.25 + safeSc * 0.25 + structSc * 0.15);
 
   let stream = 'reversal', stream_label = 'Reversal -60..80%';
-  if (holdCount >= 1 && isRev) { stream = 'wallet'; stream_label = 'Wallet-First + Reversal'; }
+  if (holdCount >= 1 && isStair) { stream = 'wallet'; stream_label = 'Восходящий тренд + смарт'; }
+  else if (holdCount >= 1 && isRev) { stream = 'wallet'; stream_label = 'Wallet-First + Reversal'; }
   else if (holdCount >= 1) { stream = 'wallet'; stream_label = 'Wallet-First'; }
-  else if (isStair) { stream = 'staircase'; stream_label = 'Staircase'; }
+  else if (isStair) { stream = 'staircase'; stream_label = 'Восходящий тренд'; }
   else if (!isRev) { stream = 'staircase'; stream_label = 'Mid-Cap Pulse'; }
 
   const step = Math.max(1, Math.floor(ohlcv.length / 22));
@@ -2741,6 +2755,7 @@ function buildBrowserState(chain = activeChain) {
   const sigs = normalizedSigs.filter(s => {
     if (radarFilter === 'fav') return favSet.has(s.mint);
     if (!includeRejected && s.status !== 'ACTIVE') return false;
+    if (radarFilter === 'uptrend') return String(s.stream_label || '').startsWith('Восходящий тренд');
     if (radarFilter !== 'all' && s.stream !== radarFilter) return false;
     return true;
   });

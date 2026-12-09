@@ -114,7 +114,20 @@ const KNOWN_CEX_WALLETS = {
   'ASTyfSima4LLAdDgoFGkgqoKowG1LZFDr9fAQrg7iaJZ': 'MEXC'
 };
 
+// Setup names: Staircase → «Восходящий тренд»; Wallet-First on a staircase base → «Восходящий тренд + смарт»
+const UPTREND_LABEL = 'Восходящий тренд';
+const UPTREND_SMART_LABEL = 'Восходящий тренд + смарт';
+function canonStreamLabel(label, baseStatus = '') {
+  const l = String(label || '');
+  if (l === 'Staircase') return UPTREND_LABEL;
+  if (l === 'Wallet-First' && /Ступеньки/i.test(String(baseStatus || ''))) return UPTREND_SMART_LABEL;
+  return l;
+}
+
 module.exports = {
+  UPTREND_LABEL,
+  UPTREND_SMART_LABEL,
+  canonStreamLabel,
   PORT: Number(process.env.PORT || 3456),
   DATA_DIR: path.join(__dirname, '..', 'data'),
   DB_PATH: path.join(__dirname, '..', 'data', 'radar.db'),

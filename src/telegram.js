@@ -1,17 +1,17 @@
 'use strict';
 
 const { db, addLog } = require('./db');
-const { CHAIN_META, PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
+const { CHAIN_META, PURGED_MINTS, normalizeChain, normalizeAddress, canonStreamLabel } = require('./config');
 const { getDexTokensBatch } = require('./providers');
 
 const RADAR_LIVE_URL = process.env.RADAR_PUBLIC_URL || 'https://sat1k100500-design.github.io/solana-radar/';
 const SIGNAL_COOLDOWN_MS = 24 * 3600 * 1000;
 const MILESTONES = [2, 3, 5, 10];
 // Which setups (stream_label) are sent to Telegram. Everything is still scanned & journaled.
-// Override with TG_STREAMS="Staircase,Mid-Cap Pulse" or TG_STREAMS="all".
-const TG_STREAMS = String(process.env.TG_STREAMS || 'Staircase').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+// Override with TG_STREAMS="Восходящий тренд,Mid-Cap Pulse" or TG_STREAMS="all".
+const TG_STREAMS = String(process.env.TG_STREAMS || 'Восходящий тренд,Восходящий тренд + смарт').split(',').map((x) => canonStreamLabel(x.trim()).toLowerCase()).filter(Boolean);
 function isTgStream(label) {
-  return TG_STREAMS.includes('all') || TG_STREAMS.includes(String(label || '').trim().toLowerCase());
+  return TG_STREAMS.includes('all') || TG_STREAMS.includes(canonStreamLabel(String(label || '').trim()).toLowerCase());
 }
 
 function getTgConfig() {

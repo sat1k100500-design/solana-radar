@@ -372,7 +372,8 @@ function hydrateDbFromSnapshot() {
   }
 
   const tgRestored = hydrateTgAlertKeys(snap.tgNotified);
-  return { restored: true, preDedup, jInserted, jMerged, sCount, wCount, tgRestored };
+  const relabeled = require('./db').migrateStreamLabels();
+  return { restored: true, preDedup, jInserted, jMerged, sCount, wCount, tgRestored, relabeled };
 }
 
 /**
