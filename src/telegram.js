@@ -255,6 +255,7 @@ function formatSignalMessage(sig, liveMeta = null) {
     `CA: <code>${escapeHtml(sig.mint)}</code>`
   ];
 
+  const meta = CHAIN_META[c] || CHAIN_META.solana;
   const links = buildTokenLinks(sig.mint, c);
   const keyboard = {
     inline_keyboard: [
