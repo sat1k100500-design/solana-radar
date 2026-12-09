@@ -1,7 +1,7 @@
 const { RateLimiter, TTLCache, fetchJson } = require('./rateLimiter');
 const { normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
 
-const dexLimiter = new RateLimiter(350);
+const dexLimiter = new RateLimiter(500); // <=120 req/min (Dexscreener blocked our IP on 2026-12-09 at ~350ms spacing)
 const geckoLimiter = new RateLimiter(2300); // ~26 req/min to stay safely under GeckoTerminal free tier
 const rugLimiter = new RateLimiter(650);
 const bscSecLimiter = new RateLimiter(500);
@@ -21,6 +21,41 @@ async function cached(key, ttlMs, fn) {
 
 // --- DexScreener (Free, No Key, Multi-Chain) ---
 
+/**
+ * Health + circuit breaker. When Dexscreener stops answering (IP block / outage), every call used to wait
+ * 12s × 3 retries, stretching a scan to 8+ minutes. After 3 straight failures and 3 min without success,
+ * calls fail fast and only one probe goes out every 90s. The local runner reads getDexHealth() to hand
+ * the work to the GitHub Actions fallback (different IP) while the block lasts.
+ */
+const dexHealth = { okAt: Date.now(), failAt: 0, fails: 0, probeAt: 0 };
+function dexIsDown() {
+  return dexHealth.fails >= 3 && Date.now() - dexHealth.okAt > 3 * 60_000;
+}
+async function dexFetch(url) {
+  const down = dexIsDown();
+  if (down) {
+    if (Date.now() - dexHealth.probeAt < 90_000) throw new Error('dexscreener unavailable (circuit open)');
+    dexHealth.probeAt = Date.now();
+  }
+  try {
+    const data = await dexLimiter.schedule(() => fetchJson(url, { retries: down ? 0 : 1, timeoutMs: 10000 }));
+    dexHealth.okAt = Date.now();
+    dexHealth.fails = 0;
+    return data;
+  } catch (err) {
+    dexHealth.fails++;
+    dexHealth.failAt = Date.now();
+    throw err;
+  }
+}
+function getDexHealth() {
+  return { ...dexHealth, down: dexIsDown() };
+}
+
+// Per-mint cache: overlapping batches (scan, journal, telegram, curve) reuse a pair fetched <25s ago
+const DEX_MINT_TTL = 25_000;
+const dexMintCache = new Map(); // mint -> { pair|null, at }
+
 async function getDexCandidateMints(chain = 'solana') {
   const c = normalizeChain(chain);
   return cached(`dex:candidates:${c}`, 60_000, async () => {
@@ -33,7 +68,7 @@ async function getDexCandidateMints(chain = 'solana') {
 
     for (const url of urls) {
       try {
-        const data = await dexLimiter.schedule(() => fetchJson(url));
+        const data = await dexFetch(url);
         if (Array.isArray(data)) {
           for (const item of data) {
             if (item?.chainId === c && item.tokenAddress && !isBlacklistedMint(item.tokenAddress, c)) {
@@ -51,9 +86,7 @@ async function getDexCandidateMints(chain = 'solana') {
       const searchQueries = ['4444', 'pancakeswap'];
       for (const q of searchQueries) {
         try {
-          const data = await dexLimiter.schedule(() =>
-            fetchJson(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q)}`)
-          );
+          const data = await dexFetch(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q)}`);
           for (const pair of data?.pairs || []) {
             if (pair?.chainId !== 'bsc' || !pair?.baseToken?.address) continue;
             const addr = normalizeAddress(pair.baseToken.address, 'bsc');
@@ -79,30 +112,44 @@ async function getDexTokensBatch(mints, chain = 'solana') {
       .map((m) => normalizeAddress(m, c))
   )];
   const byMint = new Map();
+  const now = Date.now();
+  const stale = [];
+  for (const m of unique) {
+    const hit = dexMintCache.get(`${c}:${m}`);
+    if (hit && now - hit.at < DEX_MINT_TTL) {
+      if (hit.pair) byMint.set(m, hit.pair);
+    } else {
+      stale.push(m);
+    }
+  }
 
-  for (let i = 0; i < unique.length; i += 30) {
-    const chunk = unique.slice(i, i + 30);
-    const cacheKey = `dex:batch:${c}:${chunk.join(',')}`;
-    const pairs = await cached(cacheKey, 25_000, async () => {
-      try {
-        const data = await dexLimiter.schedule(() =>
-          fetchJson(`https://api.dexscreener.com/tokens/v1/${c}/${chunk.join(',')}`)
-        );
-        return Array.isArray(data) ? data : [];
-      } catch {
-        return [];
-      }
-    });
+  for (let i = 0; i < stale.length; i += 30) {
+    const chunk = stale.slice(i, i + 30);
+    let pairs;
+    try {
+      const data = await dexFetch(`https://api.dexscreener.com/tokens/v1/${c}/${chunk.join(',')}`);
+      pairs = Array.isArray(data) ? data : [];
+    } catch {
+      continue; // unknown, not "no pair": don't cache, callers treat as missing this round
+    }
 
+    const best = new Map();
     for (const pair of pairs) {
       if (pair?.chainId !== c || !pair?.baseToken?.address) continue;
       const mint = normalizeAddress(pair.baseToken.address, c);
       const liq = Number(pair?.liquidity?.usd || 0);
-      const prev = byMint.get(mint);
-      if (!prev || liq > Number(prev?.liquidity?.usd || 0)) {
-        byMint.set(mint, pair);
-      }
+      const prev = best.get(mint);
+      if (!prev || liq > Number(prev?.liquidity?.usd || 0)) best.set(mint, pair);
     }
+    const at = Date.now();
+    for (const m of chunk) {
+      const pair = best.get(m) || null;
+      dexMintCache.set(`${c}:${m}`, { pair, at });
+      if (pair) byMint.set(m, pair);
+    }
+  }
+  if (dexMintCache.size > 5000) {
+    for (const [k, v] of dexMintCache) if (Date.now() - v.at > DEX_MINT_TTL) dexMintCache.delete(k);
   }
   return byMint;
 }
@@ -491,6 +538,7 @@ async function getHeliusPoolEarlyTraders(poolOrMint, apiKey, maxCount = 15) {
 }
 
 module.exports = {
+  getDexHealth,
   getDexCandidateMints,
   getDexTokensBatch,
   getGeckoPools,

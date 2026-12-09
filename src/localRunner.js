@@ -35,11 +35,13 @@ const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
 const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
 const { dispatchTelegramAlerts } = require('./telegram');
 const { startCurveWatch } = require('./curveWatch');
+const { getDexHealth } = require('./providers');
 
 const FAST_SEC = Number(process.env.RUNNER_FAST_SEC || 120);
 const SLOW_MIN = Number(process.env.RUNNER_SLOW_MIN || 12);
 const NO_PUSH = process.env.RUNNER_NO_PUSH === '1';
 const EXIT_CODE_UPDATED = 75;
+const DEX_YIELD_MIN = Number(process.env.RUNNER_DEX_YIELD_MIN || 10);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ts = () => new Date().toLocaleTimeString('ru-RU', { hour12: false });
@@ -104,6 +106,7 @@ async function main() {
 
   let cycle = 0;
   let lastSlow = 0;
+  let yielding = false; // Dexscreener blocks this PC → stop publishing so the GitHub Actions fallback takes over
   for (;;) {
     const t0 = Date.now();
     cycle++;
@@ -115,8 +118,19 @@ async function main() {
     if (cycle % 2 === 1) await step('scan bsc', () => runMarketScan('bsc'));
     await step('telegram', () => dispatchTelegramAlerts({}));
 
+    const dex = getDexHealth();
+    if (!yielding && dex.down && Date.now() - dex.okAt > DEX_YIELD_MIN * 60_000) {
+      yielding = true;
+      log(`dexscreener unreachable for ${Math.round((Date.now() - dex.okAt) / 60000)} min → pausing publish, GitHub Actions fallback takes over`);
+      try { addLog('runner', 'Dexscreener недоступен с ПК → сканирование передано GitHub Actions', 'warn'); } catch {}
+    } else if (yielding && !dex.down && Date.now() - dex.okAt < 5 * 60_000) {
+      // Restart: startup hydrate merges what the fallback collected meanwhile, then we publish again
+      log('dexscreener reachable again → restarting to merge fallback snapshot and resume');
+      process.exit(EXIT_CODE_UPDATED);
+    }
+
     // ---- SLOW: outcomes, wallets, publish ----
-    if (Date.now() - lastSlow >= SLOW_MIN * 60_000) {
+    if (!yielding && Date.now() - lastSlow >= SLOW_MIN * 60_000) {
       lastSlow = Date.now();
       await step('journal outcomes', () => updateJournalOutcomes());
       if (hasHelius) await step('wallets sol', () => runWalletDiscovery('solana', { maxHeliusAudits: 12 }));
@@ -127,6 +141,17 @@ async function main() {
         log('new code on main → restarting');
         process.exit(EXIT_CODE_UPDATED);
       }
+    }
+
+    if (yielding) {
+      // keep pulling new code while paused (fixes can still ship)
+      try {
+        git(['fetch', '-q', 'origin', 'main']);
+        if (git(['rev-parse', 'origin/main:src']) !== git(['rev-parse', 'HEAD:src'])) {
+          log('new code on main while yielding → restarting');
+          process.exit(EXIT_CODE_UPDATED);
+        }
+      } catch {}
     }
 
     const wait = FAST_SEC * 1000 - (Date.now() - t0);
