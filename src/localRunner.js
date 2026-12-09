@@ -36,6 +36,7 @@ const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
 const { dispatchTelegramAlerts } = require('./telegram');
 const { startCurveWatch } = require('./curveWatch');
 const { getDexHealth } = require('./providers');
+const { recordJournalPaths } = require('./journalPath');
 
 const FAST_SEC = Number(process.env.RUNNER_FAST_SEC || 120);
 const SLOW_MIN = Number(process.env.RUNNER_SLOW_MIN || 12);
@@ -117,6 +118,7 @@ async function main() {
     await step('scan sol', () => runMarketScan('solana'));
     if (cycle % 2 === 1) await step('scan bsc', () => runMarketScan('bsc'));
     await step('telegram', () => dispatchTelegramAlerts({}));
+    await step('journal path', () => recordJournalPaths());
 
     const dex = getDexHealth();
     if (!yielding && dex.down && Date.now() - dex.okAt > DEX_YIELD_MIN * 60_000) {
