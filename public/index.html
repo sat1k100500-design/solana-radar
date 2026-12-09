@@ -1527,6 +1527,13 @@ function isPurgedMint(m) {
 }
 
 function mergeJournalPairMonotonic(a, b, snapAt = 0) {
+  // Telegram re-based a fresh call to the live price at send time (factors.alertMcap) → that side defines entry/peaks
+  const isRebased = (x) => Number((x && x.factors && x.factors.alertMcap) || 0) > 0;
+  if (isRebased(a) !== isRebased(b)) {
+    const r = isRebased(a) ? a : b;
+    const pick = { entry_mcap: r.entry_mcap, entry_price: r.entry_price, created_at: r.created_at, peak_mcap: r.peak_mcap, min_mcap: r.min_mcap, max_x: r.max_x, max_dd_pct: r.max_dd_pct, verdict: r.verdict, is_rugged: r.is_rugged, factors: r.factors };
+    if (r === a) b = { ...b, ...pick }; else a = { ...a, ...pick };
+  }
   // Local (browser) peak far above the server's OHLCV-verified peak on a rugged token = phantom dust print → trust server
   const anyRug = String(a.verdict || '').includes('RUG') || String(b.verdict || '').includes('RUG') || Boolean(a.is_rugged || b.is_rugged);
   if (snapAt && anyRug) {

@@ -55,6 +55,47 @@ function isPurged(mint) {
   return PURGED_MINTS.has(s) || PURGED_MINTS.has(s.toLowerCase());
 }
 
+const CHASE_WARN_PCT = Number(process.env.TG_CHASE_WARN_PCT || 25);
+const FRESH_POOL_MIN = 180;
+
+function fmtAgeMin(min) {
+  const m = Math.max(0, Math.round(Number(min || 0)));
+  if (m < 60) return `${m} мин`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest ? `${h}ч ${rest}м` : `${h}ч`;
+}
+
+/**
+ * The journal entry is first written with the MCap seen at the START of the scan cycle, which on fast
+ * movers is 1–3 min stale by the time Telegram delivers. Re-base the fresh call to the live price at the
+ * moment of sending, so tracked X's reflect what a reader could actually buy.
+ * Marked with factors.alertMcap; snapshot hydrate + browser merge treat a re-based row as authoritative.
+ */
+function rebaseJournalToAlert(c, mint, liveMcap, livePrice, alertAt) {
+  if (!(liveMcap > 0)) return false;
+  const row = db.prepare(`
+    SELECT id, entry_mcap, created_at, factors_json FROM signal_journal
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+    ORDER BY created_at DESC LIMIT 1
+  `).get(mint, c);
+  if (!row) return false;
+  if (alertAt - Number(row.created_at || 0) > 20 * 60 * 1000) return false; // older call from another setup: keep its history
+  let f = {};
+  try { f = JSON.parse(row.factors_json || '{}') || {}; } catch {}
+  if (Number(f.alertMcap || 0) > 0) return false;
+  f.signalMcap = Number(row.entry_mcap || 0);
+  f.alertMcap = Math.round(liveMcap);
+  f.alertAt = alertAt;
+  db.prepare(`
+    UPDATE signal_journal SET
+      entry_mcap = ?, entry_price = ?, current_mcap = ?, peak_mcap = ?, min_mcap = ?,
+      max_x = 1.0, max_dd_pct = 0, verdict = 'ACTIVE', created_at = ?, updated_at = ?, factors_json = ?
+    WHERE id = ?
+  `).run(liveMcap, Number(livePrice || 0), liveMcap, liveMcap, liveMcap, alertAt, alertAt, JSON.stringify(f), row.id);
+  return true;
+}
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -241,19 +282,33 @@ function formatSignalMessage(sig, liveMeta = null) {
     : (sm.strongSmart && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>');
 
   const vol5mPart = liveMeta && Number(liveMeta.vol5m || 0) > 0 ? ` (5м: ${fmtUsd(liveMeta.vol5m)})` : '';
+  const runUp = Number(liveMeta?.runUpPct || 0);
+  const signalMcap = Number(liveMeta?.signalMcap || 0);
+  const chaseLine = signalMcap > 0 && runUp >= 5
+    ? `⏱ Сигнал был на <b>${fmtUsd(signalMcap)}</b> → сейчас уже <b>${fmtPct(runUp)}</b>`
+    : null;
+  const ageMin = liveMeta?.ageMin;
+  const freshLine = Number.isFinite(ageMin) && ageMin < FRESH_POOL_MIN
+    ? `🆕 ${liveMeta?.dexId === 'pumpswap' ? 'Мигрировал с pump.fun' : 'Пул создан'} <b>${fmtAgeMin(ageMin)}</b> назад — движения за минуты, высокий риск рага`
+    : null;
+  const hint = runUp >= CHASE_WARN_PCT
+    ? `⛔ Уже ${fmtPct(runUp)} от сигнала — не догонять, вход только на откате`
+    : `🎯 ${buildEntryHint(sig, sm)}`;
   const lines = [
     `${headerTag} • ${chainBadge}`,
     `<b>$${escapeHtml(sig.symbol || 'TOKEN')}</b> — Score <b>${score}/100</b>`,
     `Поток: <i>${escapeHtml(streamName)}</i>`,
+    freshLine,
     ``,
-    `💰 MCap: <b>${fmtUsd(sig.mcap)}</b> | Liq: <b>${fmtUsd(sig.liquidity)}</b>`,
+    `💰 MCap сейчас: <b>${fmtUsd(sig.mcap)}</b> | Liq: <b>${fmtUsd(sig.liquidity)}</b>`,
+    chaseLine,
     `📈 Vol 1h: <b>${fmtUsd(sig.volume_1h)}</b>${vol5mPart} | 1ч: <b>${fmtPct(sig.price_change_1h)}</b>`,
     `📊 CVD: <b>${cvd.toFixed(0)}%</b> | Top-10: <b>${top10Text}</b> | Dev: <b>${escapeHtml(devText)}</b>`,
     smartLine,
-    `🎯 ${buildEntryHint(sig, sm)}`,
+    hint,
     ``,
     `CA: <code>${escapeHtml(sig.mint)}</code>`
-  ];
+  ].filter((l) => l !== null);
 
   const meta = CHAIN_META[c] || CHAIN_META.solana;
   const links = buildTokenLinks(sig.mint, c);
@@ -441,8 +496,25 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
         if (curMcap < 25000 || curLiq < 6000 || vol1h < minVol1h || isVolDecaying || isDeadTape5m || isDumpingNow) {
           continue;
         }
+        // Reference = the MCap the call was made at (fresh journal entry, else the scan-time MCap)
+        const jRow = db.prepare(`
+          SELECT entry_mcap, created_at, factors_json FROM signal_journal
+          WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+          ORDER BY created_at DESC LIMIT 1
+        `).get(item.mint, item.chain);
+        const jFresh = jRow && (now - Number(jRow.created_at || 0)) <= 20 * 60 * 1000 && !/"alertMcap"/.test(String(jRow.factors_json || ''));
+        const signalMcap = jFresh ? Number(jRow.entry_mcap || 0) : Number(item.sig.mcap || 0);
+        const runUpPct = signalMcap > 0 ? ((curMcap / signalMcap) - 1) * 100 : 0;
+        const createdMs = Number(pair.pairCreatedAt || 0);
+        const ageMin = createdMs > 0 ? (Date.now() - createdMs) / 60000 : NaN;
+
         item.sig = { ...item.sig, mcap: curMcap, liquidity: curLiq, volume_1h: vol1h, price_change_1h: chg1h };
-        liveMeta = { vol5m, vol6h, chg5m };
+        liveMeta = {
+          vol5m, vol6h, chg5m,
+          priceUsd: Number(pair.priceUsd || 0),
+          signalMcap, runUpPct, ageMin,
+          dexId: String(pair.dexId || '')
+        };
       }
       liveCandidates.push({ ...item, liveMeta });
     }
@@ -453,11 +525,16 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
   let sentSignals = 0;
   let errors = 0;
 
-  for (const { sig, key, liveMeta } of liveCandidates.slice(0, maxSignalSends)) {
+  for (const { sig, key, chain, mint, liveMeta } of liveCandidates.slice(0, maxSignalSends)) {
     const { text, keyboard } = formatSignalMessage(sig, liveMeta);
     const res = await sendTelegramMessage(text, keyboard);
     if (res.ok) {
       markAlertSent(key, now);
+      if (liveMeta) {
+        try { rebaseJournalToAlert(chain, mint, Number(sig.mcap || 0), liveMeta.priceUsd, Date.now()); } catch (e) {
+          console.error(`[tg] journal rebase failed $${sig.symbol}:`, e?.message || e);
+        }
+      }
       sentSignals++;
       await sleep(350);
     } else {

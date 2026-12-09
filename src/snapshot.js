@@ -262,10 +262,40 @@ function hydrateDbFromSnapshot() {
           is_favorite: Number(e.is_favorite || 0),
           verdict: computeVerdictFromStats(maxX, maxDdPct, e.verdict || 'ACTIVE'),
           created_at: Number(e.created_at || now),
-          updated_at: Number(e.updated_at || now)
+          updated_at: Number(e.updated_at || now),
+          factors_json: JSON.stringify(e.factors || {})
         });
         jInserted++;
       } else {
+        // Telegram re-based this call to the live price at send time (factors.alertMcap): that row is authoritative
+        const snapRebased = Number(e.factors?.alertMcap || 0) > 0;
+        const exRebased = /"alertMcap"\s*:\s*[1-9]/.test(String(existing.factors_json || ''));
+        if (exRebased && !snapRebased) continue;
+        if (snapRebased && !exRebased) {
+          const entryMcap = Number(e.entry_mcap || 0);
+          const maxX = Number(e.max_x || 1);
+          const maxDdPct = Number(e.max_dd_pct || 0);
+          const verdict = computeVerdictFromStats(maxX, maxDdPct, e.verdict || 'ACTIVE');
+          const fj = JSON.stringify(e.factors || {});
+          db.prepare(`
+            UPDATE signal_journal SET
+              entry_mcap = ?, entry_price = ?, current_mcap = ?, peak_mcap = ?, min_mcap = ?,
+              max_x = ?, max_dd_pct = ?, verdict = ?, created_at = ?, updated_at = ?, factors_json = ?
+            WHERE id = ?
+          `).run(
+            entryMcap, Number(e.entry_price || 0), Number(e.current_mcap || entryMcap || 0),
+            Math.max(Number(e.peak_mcap || 0), entryMcap), Number(e.min_mcap || entryMcap || 0),
+            maxX, maxDdPct, verdict, Number(e.created_at || now), Math.max(Number(e.updated_at || 0), Number(existing.updated_at || 0)),
+            fj, existing.id
+          );
+          Object.assign(existing, {
+            entry_mcap: entryMcap, entry_price: Number(e.entry_price || 0), current_mcap: Number(e.current_mcap || entryMcap || 0),
+            peak_mcap: Math.max(Number(e.peak_mcap || 0), entryMcap), min_mcap: Number(e.min_mcap || entryMcap || 0),
+            max_x: maxX, max_dd_pct: maxDdPct, verdict, created_at: Number(e.created_at || now), factors_json: fj
+          });
+          jMerged++;
+          continue;
+        }
         const eCreated = Number(e.created_at || now);
         const exCreated = Number(existing.created_at || now);
         const earliestIsSnap = eCreated > 0 && (exCreated <= 0 || eCreated < exCreated);
