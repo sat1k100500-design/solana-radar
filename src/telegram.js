@@ -624,8 +624,9 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const mint = normalizeAddress(row.mint, c);
     if (!mint || isPurged(mint)) continue;
 
-    // X-alerts only for allowed setups, or for tokens we already alerted earlier (open positions keep their updates)
-    if (!isTgStream(row.stream_label) && !getAlertRecord(`${c}:${mint}:signal`)) continue;
+    // X-alerts only for tokens whose signal actually reached Telegram: a '2x HIT' for a call the reader never
+    // got (journaled by an allowed setup but stopped by the Telegram filters) is noise, e.g. $ACR 2026-12-09
+    if (!getAlertRecord(`${c}:${mint}:signal`)) continue;
 
     const maxX = Number(row.max_x || 1);
     let highestNewMilestone = 0;

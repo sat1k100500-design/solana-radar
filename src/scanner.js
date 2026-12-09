@@ -103,6 +103,20 @@ function analyzePriceStructure(ohlcv, currentPrice, currentMcap, settings) {
   }
   if (sparkline[sparkline.length - 1] !== lastClose) sparkline.push(lastClose);
 
+  // Painted staircase: a volume bot walks the price up in tiny steps with no pullbacks at all. Organic
+  // uptrends always retrace. Every such call in the journal (QRL x2, AU79, ACR — 2026-12-09) ended in a rug.
+  let upSteps = 0;
+  let maxPullback = 0;
+  let runPeak = sparkline[0] || 0;
+  for (let i = 1; i < sparkline.length; i++) {
+    if (sparkline[i] > sparkline[i - 1]) upSteps++;
+    runPeak = Math.max(runPeak, sparkline[i]);
+    if (runPeak > 0) maxPullback = Math.max(maxPullback, 1 - sparkline[i] / runPeak);
+  }
+  const upShare = sparkline.length > 1 ? upSteps / (sparkline.length - 1) : 0;
+  const totalRise = sparkline[0] > 0 ? lastClose / sparkline[0] - 1 : 0;
+  const isPaintedStaircase = sparkline.length >= 15 && upShare >= 0.9 && maxPullback < 0.04 && totalRise >= 0.3;
+
   return {
     athMcap: Number(athMcap.toFixed(0)),
     drawdownPct: Number(drawdownPct.toFixed(1)),
@@ -110,6 +124,8 @@ function analyzePriceStructure(ohlcv, currentPrice, currentMcap, settings) {
     isBaseStable,
     isFallingKnife,
     isStaircase,
+    isPaintedStaircase,
+    paintedUpShare: Number(upShare.toFixed(2)),
     isReversal,
     volWakeupRatio,
     structureScore: Math.max(0, Math.min(100, structureScore)),
@@ -196,6 +212,9 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   } else {
     if (sec?.mintAuthority) rejectReasons.push('Mint authority active');
     if (sec?.freezeAuthority) rejectReasons.push('Freeze authority active');
+  }
+  if (structure.isPaintedStaircase) {
+    rejectReasons.push(`Нарисованная лесенка: ${Math.round(structure.paintedUpShare * 100)}% свечей вверх без откатов (бот-объём)`);
   }
   if (liquidity > 0 && vol24h / liquidity >= 120) {
     rejectReasons.push(`Wash-бот объем (Vol24h/Liq ${Math.round(vol24h / liquidity)}x)`);
