@@ -96,6 +96,31 @@ function rebaseJournalToAlert(c, mint, liveMcap, livePrice, alertAt) {
   return true;
 }
 
+/**
+ * When the token was journaled earlier by another setup (row older than the re-base window), its journal
+ * history stays honest for that setup, but Telegram X's must count from the alert price. Stored as
+ * factors.tgAlertMcap / tgPeakMcap (NOT alertMcap, so hydrate/merge keep treating the row as un-rebased).
+ * Old milestone keys for the mint referred to the old base, so they are cleared.
+ */
+function markTgAlertBase(c, mint, liveMcap, alertAt) {
+  if (!(liveMcap > 0)) return false;
+  const row = db.prepare(`
+    SELECT id, factors_json FROM signal_journal
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+    ORDER BY created_at DESC LIMIT 1
+  `).get(mint, c);
+  if (!row) return false;
+  let f = {};
+  try { f = JSON.parse(row.factors_json || '{}') || {}; } catch {}
+  if (Number(f.alertMcap || 0) > 0 || Number(f.tgAlertMcap || 0) > 0) return false;
+  f.tgAlertMcap = Math.round(liveMcap);
+  f.tgAlertAt = alertAt;
+  f.tgPeakMcap = Math.round(liveMcap);
+  db.prepare('UPDATE signal_journal SET factors_json = ? WHERE id = ?').run(JSON.stringify(f), row.id);
+  db.prepare('DELETE FROM tg_alerts WHERE alert_key LIKE ?').run(`${c}:${mint}:milestone:%`);
+  return true;
+}
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -284,15 +309,20 @@ function formatSignalMessage(sig, liveMeta = null) {
   const vol5mPart = liveMeta && Number(liveMeta.vol5m || 0) > 0 ? ` (5м: ${fmtUsd(liveMeta.vol5m)})` : '';
   const runUp = Number(liveMeta?.runUpPct || 0);
   const signalMcap = Number(liveMeta?.signalMcap || 0);
-  const chaseLine = signalMcap > 0 && runUp >= 5
-    ? `⏱ Сигнал был на <b>${fmtUsd(signalMcap)}</b> → сейчас уже <b>${fmtPct(runUp)}</b>`
-    : null;
+  const prior = liveMeta?.prior || null;
+  const priorRunUp = prior ? Number(prior.runUpPct || 0) : 0;
+  const chaseLine = prior && priorRunUp >= 5
+    ? `⏱ Радар засёк <b>${fmtAgeMin(prior.ageMin)}</b> назад на <b>${fmtUsd(prior.mcap)}</b> (${escapeHtml(prior.label || 'другой сетап')}) → сейчас уже <b>${fmtPct(priorRunUp)}</b>`
+    : (signalMcap > 0 && runUp >= 5
+      ? `⏱ Сигнал был на <b>${fmtUsd(signalMcap)}</b> → сейчас уже <b>${fmtPct(runUp)}</b>`
+      : null);
+  const chasePct = Math.max(runUp, prior && Number(prior.ageMin || 0) <= 360 ? priorRunUp : 0);
   const ageMin = liveMeta?.ageMin;
   const freshLine = Number.isFinite(ageMin) && ageMin < FRESH_POOL_MIN
     ? `🆕 ${liveMeta?.dexId === 'pumpswap' ? 'Мигрировал с pump.fun' : 'Пул создан'} <b>${fmtAgeMin(ageMin)}</b> назад — движения за минуты, высокий риск рага`
     : null;
-  const hint = runUp >= CHASE_WARN_PCT
-    ? `⛔ Уже ${fmtPct(runUp)} от сигнала — не догонять, вход только на откате`
+  const hint = chasePct >= CHASE_WARN_PCT
+    ? `⛔ Уже ${fmtPct(chasePct)} от первого сигнала — не догонять, вход только на откате`
     : `🎯 ${buildEntryHint(sig, sm)}`;
   const lines = [
     `${headerTag} • ${chainBadge}`,
@@ -498,7 +528,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
         }
         // Reference = the MCap the call was made at (fresh journal entry, else the scan-time MCap)
         const jRow = db.prepare(`
-          SELECT entry_mcap, created_at, factors_json FROM signal_journal
+          SELECT entry_mcap, created_at, factors_json, stream_label FROM signal_journal
           WHERE mint = ? AND COALESCE(chain, 'solana') = ?
           ORDER BY created_at DESC LIMIT 1
         `).get(item.mint, item.chain);
@@ -509,7 +539,13 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
         const ageMin = createdMs > 0 ? (Date.now() - createdMs) / 60000 : NaN;
 
         item.sig = { ...item.sig, mcap: curMcap, liquidity: curLiq, volume_1h: vol1h, price_change_1h: chg1h };
+        const jAgeMin = jRow ? (now - Number(jRow.created_at || 0)) / 60000 : 0;
+        const prior = jRow && !jFresh && Number(jRow.entry_mcap || 0) > 0 && jAgeMin <= 24 * 60
+          && !/"alertMcap"|"tgAlertMcap"/.test(String(jRow.factors_json || ''))
+          ? { mcap: Number(jRow.entry_mcap), ageMin: jAgeMin, label: jRow.stream_label || '', runUpPct: ((curMcap / Number(jRow.entry_mcap)) - 1) * 100 }
+          : null;
         liveMeta = {
+          prior,
           vol5m, vol6h, chg5m,
           priceUsd: Number(pair.priceUsd || 0),
           signalMcap, runUpPct, ageMin,
@@ -531,7 +567,12 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     if (res.ok) {
       markAlertSent(key, now);
       if (liveMeta) {
-        try { rebaseJournalToAlert(chain, mint, Number(sig.mcap || 0), liveMeta.priceUsd, Date.now()); } catch (e) {
+        try {
+          const alertAt = Date.now();
+          if (!rebaseJournalToAlert(chain, mint, Number(sig.mcap || 0), liveMeta.priceUsd, alertAt)) {
+            markTgAlertBase(chain, mint, Number(sig.mcap || 0), alertAt);
+          }
+        } catch (e) {
           console.error(`[tg] journal rebase failed $${sig.symbol}:`, e?.message || e);
         }
       }
@@ -559,7 +600,26 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
   `).all(now - 48 * 3600 * 1000);
 
   let sentMilestones = 0;
-  for (const row of recentJournal) {
+  for (const jr of recentJournal) {
+    let row = jr;
+    let rf = {};
+    try { rf = JSON.parse(jr.factors_json || '{}') || {}; } catch {}
+    const tgBase = Number(rf.tgAlertMcap || 0);
+    if (tgBase > 0) {
+      const cur = Number(jr.current_mcap || 0);
+      const tgPeak = Math.max(Number(rf.tgPeakMcap || tgBase), cur);
+      if (tgPeak > Number(rf.tgPeakMcap || 0)) {
+        rf.tgPeakMcap = Math.round(tgPeak);
+        try { db.prepare('UPDATE signal_journal SET factors_json = ? WHERE id = ?').run(JSON.stringify(rf), jr.id); } catch {}
+      }
+      row = {
+        ...jr,
+        entry_mcap: tgBase,
+        peak_mcap: tgPeak,
+        max_x: tgPeak / tgBase,
+        max_dd_pct: cur > 0 && tgPeak > 0 ? ((cur / tgPeak) - 1) * 100 : 0
+      };
+    }
     const c = normalizeChain(row.chain);
     const mint = normalizeAddress(row.mint, c);
     if (!mint || isPurged(mint)) continue;
