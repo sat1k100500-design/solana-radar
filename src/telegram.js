@@ -2,6 +2,7 @@
 
 const { db, addLog } = require('./db');
 const { CHAIN_META, PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
+const { getDexTokensBatch } = require('./providers');
 
 const RADAR_LIVE_URL = process.env.RADAR_PUBLIC_URL || 'https://sat1k100500-design.github.io/solana-radar/';
 const SIGNAL_COOLDOWN_MS = 24 * 3600 * 1000;
@@ -167,16 +168,7 @@ function buildTokenLinks(mint, chain) {
   return { gmgn, dex, radar: RADAR_LIVE_URL };
 }
 
-function buildEntryHint(sig) {
-  const ch1h = Number(sig.price_change_1h || 0);
-  const dd = Math.abs(Number(sig.drawdown_pct || 0));
-  if (ch1h >= 65) return `⚠️ Перегрет (${fmtPct(ch1h)} за 1ч) — лучше ждать откат`;
-  if (ch1h >= 35 && dd < 12) return `🟡 Импульс (${fmtPct(ch1h)} за 1ч) — заходи аккуратно`;
-  if (dd >= 20) return `✅ Откат от ATH (-${dd.toFixed(0)}%) — комфортный вход`;
-  return `✅ Спокойная база — нормальный вход`;
-}
-
-function getHoldingSmartCount(sig) {
+function getSmartMetrics(sig) {
   try {
     const payload = typeof sig.payload_json === 'string'
       ? JSON.parse(sig.payload_json || '{}')
@@ -185,47 +177,74 @@ function getHoldingSmartCount(sig) {
       ? payload.walletsInside
       : (Array.isArray(sig.walletsInside) ? sig.walletsInside : null);
     if (list && list.length) {
-      return list.filter((w) => w && w.ok && w.tier !== 'New Whale').length;
+      const smarts = list.filter((w) => w && w.tier !== 'New Whale');
+      const holdingList = smarts.filter((w) => w.ok);
+      const holding = holdingList.length;
+      const total = Math.max(smarts.length, Number(sig.smart_wallets_count || 0));
+      const exited = Math.max(0, total - holding);
+      const holdingUsd = holdingList.reduce((acc, w) => acc + Number(w.buyUsd || 0), 0);
+      const strongSmart = holding >= 1 && holdingUsd >= 400 && holding >= exited;
+      return { total, holding, exited, holdingUsd: Math.round(holdingUsd), strongSmart };
     }
   } catch {}
-  const m = String(sig.smart_summary || '').match(/(\d+)\s*\/\s*\d+\s*держат/i);
-  if (m) return Number(m[1] || 0);
-  return 0;
+  const m = String(sig.smart_summary || '').match(/(\d+)\s*\/\s*(\d+)\s*держат/i);
+  if (m) {
+    const holding = Number(m[1] || 0);
+    const total = Number(m[2] || 0);
+    const exited = Math.max(0, total - holding);
+    return { total, holding, exited, holdingUsd: 0, strongSmart: holding >= 1 && holding >= exited };
+  }
+  return { total: Number(sig.smart_wallets_count || 0), holding: 0, exited: Number(sig.smart_wallets_count || 0), holdingUsd: 0, strongSmart: false };
 }
 
-function formatSignalMessage(sig) {
+function buildEntryHint(sig, sm = null) {
+  const ch1h = Number(sig.price_change_1h || 0);
+  const dd = Math.abs(Number(sig.drawdown_pct || 0));
+  const cvd = Number(sig.cvd_pct || 50);
+  const smarts = sm || getSmartMetrics(sig);
+  if (smarts.total >= 2 && smarts.exited > smarts.holding) {
+    return `⚠️ Часть смартов уже вышла (${smarts.holding}/${smarts.total} держат) — осторожно`;
+  }
+  if (ch1h >= 65) return `⚠️ Перегрет (${fmtPct(ch1h)} за 1ч) — лучше ждать откат`;
+  if (ch1h >= 35 && dd < 12) return `🟡 Импульс (${fmtPct(ch1h)} за 1ч) — заходи аккуратно`;
+  if (dd >= 20 && cvd >= 52) return `✅ Откат от ATH (-${dd.toFixed(0)}%) + зелёный CVD — комфортный вход`;
+  if (dd >= 20) return `🟡 Откат от ATH (-${dd.toFixed(0)}%) — проверь свечу в GMGN`;
+  return `✅ Живой объём + спокойная база — нормальный вход`;
+}
+
+function formatSignalMessage(sig, liveMeta = null) {
   const c = normalizeChain(sig.chain);
-  const meta = CHAIN_META[c] || CHAIN_META.solana;
   const chainBadge = c === 'bsc' ? '🟡 BNB' : '🟣 SOL';
-  const smarts = Number(sig.smart_wallets_count || 0);
-  const holdingSmarts = getHoldingSmartCount(sig);
+  const sm = getSmartMetrics(sig);
   const score = Number(sig.score || 0);
   const streamName = sig.stream_label || sig.stream || 'Radar';
   const cvd = Number(sig.cvd_pct || 50);
   const top10 = Number(sig.top10_pct ?? -1);
   const top10Text = top10 >= 0 ? `${top10.toFixed(1)}%` : 'н/д';
   const devText = sig.dev_status || 'н/д';
-  const smartLine = holdingSmarts > 0
-    ? `🧠 Смарты держат: <b>${holdingSmarts}</b>${sig.smart_summary ? ` (${escapeHtml(sig.smart_summary.slice(0, 80))})` : ''}`
-    : (smarts > 0
-      ? `🧠 Смарты: <b>0 держат</b> (вышли: ${smarts})`
+  const usdSuffix = sm.holdingUsd > 0 ? `, ~${fmtUsd(sm.holdingUsd)}` : '';
+  const smartLine = sm.holding > 0
+    ? `🧠 Смарты держат: <b>${sm.holding}/${sm.total}</b>${usdSuffix}`
+    : (sm.total > 0
+      ? `🧠 Смарты: <b>0 держат</b> (вышли: ${sm.total})`
       : `🧠 Смарты внутри: 0`);
 
-  const isWf = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && holdingSmarts > 0;
+  const isWf = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && sm.strongSmart;
   const headerTag = isWf
     ? '🚨 <b>WALLET-FIRST</b>'
-    : (holdingSmarts > 0 && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>');
+    : (sm.strongSmart && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>');
 
+  const vol5mPart = liveMeta && Number(liveMeta.vol5m || 0) > 0 ? ` (5м: ${fmtUsd(liveMeta.vol5m)})` : '';
   const lines = [
     `${headerTag} • ${chainBadge}`,
     `<b>$${escapeHtml(sig.symbol || 'TOKEN')}</b> — Score <b>${score}/100</b>`,
     `Поток: <i>${escapeHtml(streamName)}</i>`,
     ``,
     `💰 MCap: <b>${fmtUsd(sig.mcap)}</b> | Liq: <b>${fmtUsd(sig.liquidity)}</b>`,
-    `📈 Vol 1h: <b>${fmtUsd(sig.volume_1h)}</b> | 1ч: <b>${fmtPct(sig.price_change_1h)}</b>`,
+    `📈 Vol 1h: <b>${fmtUsd(sig.volume_1h)}</b>${vol5mPart} | 1ч: <b>${fmtPct(sig.price_change_1h)}</b>`,
     `📊 CVD: <b>${cvd.toFixed(0)}%</b> | Top-10: <b>${top10Text}</b> | Dev: <b>${escapeHtml(devText)}</b>`,
     smartLine,
-    `🎯 ${buildEntryHint(sig)}`,
+    `🎯 ${buildEntryHint(sig, sm)}`,
     ``,
     `CA: <code>${escapeHtml(sig.mint)}</code>`
   ];
@@ -347,21 +366,23 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     if (!mint || isPurged(mint)) continue;
 
     const score = Number(sig.score || 0);
-    const holdingSmarts = getHoldingSmartCount(sig);
+    const sm = getSmartMetrics(sig);
     const liveMcap = Number(sig.mcap || 0);
     const liveLiq = Number(sig.liquidity || 0);
     const liveVol1h = Number(sig.volume_1h || 0);
     const liveChg1h = Number(sig.price_change_1h || 0);
+    const cvd = Number(sig.cvd_pct || 50);
     if (liveMcap < 25000 || liveLiq < 6000 || liveVol1h < 2500) continue;
-    if (liveChg1h <= -20) continue;
+    if (liveChg1h <= -15) continue;
+    if (cvd > 0 && cvd < 48) continue;
     const jEntry = db.prepare(`
       SELECT entry_mcap FROM signal_journal
       WHERE mint = ? AND COALESCE(chain, 'solana') = ?
       ORDER BY created_at DESC LIMIT 1
     `).get(mint, c);
     if (jEntry && Number(jEntry.entry_mcap || 0) > 0 && liveMcap <= Number(jEntry.entry_mcap) * 0.75) continue;
-    const isWalletFirst = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && holdingSmarts >= 1;
-    const qualifies = isWalletFirst || score >= cfg.minScore || (holdingSmarts >= 1 && score >= 55);
+    const isWalletFirst = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && sm.strongSmart;
+    const qualifies = isWalletFirst || score >= cfg.minScore || (sm.strongSmart && score >= 58);
     if (!qualifies) continue;
 
     const key = `${c}:${mint}:signal`;
@@ -375,7 +396,48 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
       continue;
     }
 
-    signalCandidates.push({ sig, key });
+    signalCandidates.push({ sig, key, chain: c, mint, sm });
+  }
+
+  // Live pre-send check via DexScreener: block decaying volume, dead 5m tape, or active 5m dumps right before sending
+  const liveCandidates = [];
+  if (signalCandidates.length) {
+    const dexByChain = new Map();
+    for (const c of [...new Set(signalCandidates.map((x) => x.chain))]) {
+      const mints = signalCandidates.filter((x) => x.chain === c).map((x) => x.mint);
+      try {
+        dexByChain.set(c, await getDexTokensBatch(mints, c));
+      } catch {
+        dexByChain.set(c, new Map());
+      }
+    }
+
+    for (const item of signalCandidates) {
+      const pair = dexByChain.get(item.chain)?.get(item.mint);
+      let liveMeta = null;
+      if (pair) {
+        const curMcap = Number(pair.marketCap || pair.fdv || item.sig.mcap || 0);
+        const curLiq = Number(pair.liquidity?.usd || item.sig.liquidity || 0);
+        const vol5m = Number(pair.volume?.m5 || 0);
+        const vol1h = Number(pair.volume?.h1 || item.sig.volume_1h || 0);
+        const vol6h = Number(pair.volume?.h6 || 0);
+        const chg5m = Number(pair.priceChange?.m5 || 0);
+        const chg1h = Number(pair.priceChange?.h1 || item.sig.price_change_1h || 0);
+
+        const minVol1h = item.sm.strongSmart ? (item.chain === 'bsc' ? 6000 : 8000) : (item.chain === 'bsc' ? 10000 : 15000);
+        const avgHourly6h = vol6h / 6;
+        const isVolDecaying = avgHourly6h > 0 && vol1h < avgHourly6h * 0.35 && vol1h < 35000;
+        const isDeadTape5m = vol5m < 1200;
+        const isDumpingNow = chg5m <= -8 || chg1h <= -15;
+
+        if (curMcap < 25000 || curLiq < 6000 || vol1h < minVol1h || isVolDecaying || isDeadTape5m || isDumpingNow) {
+          continue;
+        }
+        item.sig = { ...item.sig, mcap: curMcap, liquidity: curLiq, volume_1h: vol1h, price_change_1h: chg1h };
+        liveMeta = { vol5m, vol6h, chg5m };
+      }
+      liveCandidates.push({ ...item, liveMeta });
+    }
   }
 
   // Cap per-run sends (max 2 on first run, max 5 normally)
@@ -383,8 +445,8 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
   let sentSignals = 0;
   let errors = 0;
 
-  for (const { sig, key } of signalCandidates.slice(0, maxSignalSends)) {
-    const { text, keyboard } = formatSignalMessage(sig);
+  for (const { sig, key, liveMeta } of liveCandidates.slice(0, maxSignalSends)) {
+    const { text, keyboard } = formatSignalMessage(sig, liveMeta);
     const res = await sendTelegramMessage(text, keyboard);
     if (res.ok) {
       markAlertSent(key, now);
@@ -397,8 +459,8 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
   }
 
   // On first run, mark remaining active candidates as baseline so next tick only alerts genuinely new ones
-  if (isFirstEverRun && signalCandidates.length > maxSignalSends) {
-    for (const { key } of signalCandidates.slice(maxSignalSends)) {
+  if (isFirstEverRun && liveCandidates.length > maxSignalSends) {
+    for (const { key } of liveCandidates.slice(maxSignalSends)) {
       markAlertSent(key, now);
     }
   }
