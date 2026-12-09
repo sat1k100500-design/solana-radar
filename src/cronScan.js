@@ -50,6 +50,14 @@ async function main() {
     }
   }
 
+  // Fast path: alert on fresh signals immediately (the slow journal/wallet jobs below can hit the job timeout)
+  try {
+    const tgFast = await dispatchTelegramAlerts({});
+    console.log('[cron] Telegram alerts (fast):', JSON.stringify(tgFast));
+  } catch (err) {
+    console.error('[cron] Telegram alerts (fast) failed:', err?.message || err);
+  }
+
   try {
     const updated = await updateJournalOutcomes();
     console.log(`[cron] Journal outcomes updated: ${updated}`);

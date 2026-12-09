@@ -1,0 +1,140 @@
+'use strict';
+
+/**
+ * 24/7 local PC runner (replaces the 15-min GitHub Actions cron while the PC is on).
+ *
+ *  FAST loop  (~every FAST_SEC): Wallet-First buys → market scan (SOL; BSC every other cycle) → Telegram right away
+ *  SLOW loop  (every SLOW_MIN):  journal outcomes/OHLCV → wallet discovery → milestones → snapshot → git push
+ *
+ * Must run inside a DEDICATED clone (not the dev working copy): every SLOW cycle it hard-resets to origin/main,
+ * so code pushed to main is picked up automatically (exit code 75 → the wrapper restarts us with the new code).
+ * While it publishes snapshots tagged runner=local, the GitHub Actions cron stands down (see radar-cron.yml).
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+
+// Minimal .env loader (no deps): KEY=VALUE lines in <clone>/.env
+(function loadEnv() {
+  const envPath = path.join(ROOT, '.env');
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+  }
+})();
+process.env.RADAR_RUNNER = 'local';
+
+const { getSettings, addLog } = require('./db');
+const { runMarketScan } = require('./scanner');
+const { updateJournalOutcomes, purgeDangerousJournalEntries } = require('./journal');
+const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
+const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
+const { dispatchTelegramAlerts } = require('./telegram');
+
+const FAST_SEC = Number(process.env.RUNNER_FAST_SEC || 120);
+const SLOW_MIN = Number(process.env.RUNNER_SLOW_MIN || 12);
+const NO_PUSH = process.env.RUNNER_NO_PUSH === '1';
+const EXIT_CODE_UPDATED = 75;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ts = () => new Date().toLocaleTimeString('ru-RU', { hour12: false });
+const log = (...a) => console.log(`[runner ${ts()}]`, ...a);
+
+function git(args) {
+  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function codeFingerprint() {
+  try { return git(['rev-parse', 'HEAD:src']) + ':' + git(['rev-parse', 'HEAD:package.json']); } catch { return ''; }
+}
+
+async function step(name, fn) {
+  const t0 = Date.now();
+  try {
+    const res = await fn();
+    log(`${name} ✓ ${((Date.now() - t0) / 1000).toFixed(0)}s`, res === undefined ? '' : JSON.stringify(res).slice(0, 220));
+    return res;
+  } catch (err) {
+    log(`${name} ✗`, err?.message || err);
+    try { addLog('runner', `${name}: ${err?.message || err}`, 'error'); } catch {}
+    return null;
+  }
+}
+
+function assertNoSecretsLeaked() {
+  const secrets = [process.env.HELIUS_API_KEY, process.env.TG_BOT_TOKEN].map((v) => String(v || '').trim()).filter((v) => v.length >= 12);
+  if (!secrets.length) return;
+  for (const f of ['public/index.html', 'public/snapshot.json']) {
+    const body = fs.readFileSync(path.join(ROOT, f), 'utf8');
+    if (secrets.some((s) => body.includes(s))) throw new Error(`SECURITY ABORT: secret detected in ${f}`);
+  }
+}
+
+/** Sync to origin/main, regenerate snapshot, push. Returns true if server code changed (→ restart). */
+function publishSnapshot(startFingerprint) {
+  git(['fetch', '-q', 'origin', 'main']);
+  git(['reset', '-q', '--hard', 'origin/main']);
+  const codeChanged = codeFingerprint() !== startFingerprint;
+  if (!embedSnapshotIntoHtml()) throw new Error('embedSnapshotIntoHtml() returned false');
+  assertNoSecretsLeaked();
+  git(['add', 'public/snapshot.json', 'public/index.html']);
+  let committed = false;
+  try { git(['diff', '--cached', '--quiet']); } catch { committed = true; }
+  if (committed && !NO_PUSH) {
+    git(['-c', 'user.name=radar-bot[pc]', '-c', 'user.email=radar-pc@users.noreply.github.com',
+      'commit', '-q', '-m', 'chore: pc-runner snapshot [skip ci]']);
+    git(['push', '-q', 'origin', 'HEAD:main']);
+  }
+  return { committed, pushed: committed && !NO_PUSH, codeChanged };
+}
+
+async function main() {
+  log(`start: fast=${FAST_SEC}s slow=${SLOW_MIN}min push=${!NO_PUSH} tg=${Boolean(process.env.TG_BOT_TOKEN)} helius=${Boolean(process.env.HELIUS_API_KEY)}`);
+  try { git(['fetch', '-q', 'origin', 'main']); git(['reset', '-q', '--hard', 'origin/main']); } catch (e) { log('initial git sync failed:', e.message); }
+  const startFingerprint = codeFingerprint();
+
+  await step('hydrate', () => hydrateDbFromSnapshot());
+  await step('purge', () => purgeDangerousJournalEntries());
+
+  let cycle = 0;
+  let lastSlow = 0;
+  for (;;) {
+    const t0 = Date.now();
+    cycle++;
+    const hasHelius = Boolean(getSettings().heliusApiKey);
+
+    // ---- FAST: find & alert ----
+    if (hasHelius) await step('wallet-first sol', () => scanSmartWalletBuys('solana', 10));
+    await step('scan sol', () => runMarketScan('solana'));
+    if (cycle % 2 === 1) await step('scan bsc', () => runMarketScan('bsc'));
+    await step('telegram', () => dispatchTelegramAlerts({}));
+
+    // ---- SLOW: outcomes, wallets, publish ----
+    if (Date.now() - lastSlow >= SLOW_MIN * 60_000) {
+      lastSlow = Date.now();
+      await step('journal outcomes', () => updateJournalOutcomes());
+      if (hasHelius) await step('wallets sol', () => runWalletDiscovery('solana', { maxHeliusAudits: 12 }));
+      await step('wallets bsc', () => runWalletDiscovery('bsc'));
+      await step('telegram milestones', () => dispatchTelegramAlerts({}));
+      const pub = await step('publish', () => publishSnapshot(startFingerprint));
+      if (pub?.codeChanged) {
+        log('new code on main → restarting');
+        process.exit(EXIT_CODE_UPDATED);
+      }
+    }
+
+    const wait = FAST_SEC * 1000 - (Date.now() - t0);
+    log(`cycle ${cycle} done in ${((Date.now() - t0) / 1000).toFixed(0)}s${wait > 0 ? `, next in ${Math.round(wait / 1000)}s` : ''}`);
+    if (wait > 0) await sleep(wait);
+  }
+}
+
+process.on('unhandledRejection', (e) => log('unhandledRejection:', e?.message || e));
+main().catch((err) => {
+  log('fatal:', err?.message || err);
+  process.exit(1);
+});

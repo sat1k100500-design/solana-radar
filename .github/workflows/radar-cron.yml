@@ -21,19 +21,26 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: Skip if local PC runner is alive
+        id: guard
+        run: |
+          node -e "const s=require('./public/snapshot.json');const age=(Date.now()-Number(s.snapshotAt||0))/60000;const alive=s.runner==='local'&&age<25;console.log('snapshot runner='+s.runner+' age='+age.toFixed(1)+'min alive='+alive);require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'local_alive='+alive+'\n')"
+
       - name: Setup Node.js 22
+        if: steps.guard.outputs.local_alive != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
       - name: Restore SQLite database cache
+        if: steps.guard.outputs.local_alive != 'true'
         uses: actions/cache@v4
         with:
           path: data
@@ -42,6 +49,7 @@ jobs:
             radar-db-
 
       - name: Run 24/7 market scan, OHLCV peaks, smart wallets & Telegram alerts
+        if: steps.guard.outputs.local_alive != 'true'
         env:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -50,6 +58,7 @@ jobs:
         run: node src/cronScan.js
 
       - name: Commit & publish updated snapshot
+        if: steps.guard.outputs.local_alive != 'true'
         run: |
           git config user.name "radar-bot[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

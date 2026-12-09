@@ -48,7 +48,8 @@ function buildFullSnapshot() {
     },
     tgNotified: exportTgAlertKeys(300),
     logs: getLogs(50),
-    snapshotAt: Date.now()
+    snapshotAt: Date.now(),
+    runner: process.env.RADAR_RUNNER || 'github'
   };
 }
 
