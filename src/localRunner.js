@@ -34,6 +34,7 @@ const { updateJournalOutcomes, purgeDangerousJournalEntries } = require('./journ
 const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
 const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
 const { dispatchTelegramAlerts } = require('./telegram');
+const { startCurveWatch } = require('./curveWatch');
 
 const FAST_SEC = Number(process.env.RUNNER_FAST_SEC || 120);
 const SLOW_MIN = Number(process.env.RUNNER_SLOW_MIN || 12);
@@ -99,6 +100,7 @@ async function main() {
 
   await step('hydrate', () => hydrateDbFromSnapshot());
   await step('purge', () => purgeDangerousJournalEntries());
+  if (process.env.RUNNER_CURVE !== '0') { startCurveWatch(); log('curve watch started (pump.fun pre-migration, journal only)'); }
 
   let cycle = 0;
   let lastSlow = 0;

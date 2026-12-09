@@ -1056,6 +1056,7 @@
         <button class="tab-btn active" data-tab="radar">Радар <span class="tab-count" id="cnt-radar">0</span></button>
         <button class="tab-btn" data-tab="wallets">Кошельки <span class="tab-count" id="cnt-wallets">0</span></button>
         <button class="tab-btn" data-tab="journal">Журнал <span class="tab-count" id="cnt-journal">0</span></button>
+        <button class="tab-btn" data-tab="curve">🧪 До миграции <span class="tab-count" id="cnt-curve">0</span></button>
         <button class="tab-btn" data-tab="settings">Настройки</button>
       </div>
     </div>
@@ -1360,6 +1361,36 @@
     </div>
   </div>
 
+  <!-- TAB 5: PRE-MIGRATION (pump.fun bonding curve, Solana only, journal only) -->
+  <div id="tab-curve" class="shell hidden" style="margin:0;max-width:none;">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">🧪 До миграции — эксперимент (только журнал, без Telegram)</div>
+        <div class="mono text-muted" id="curve-feed" style="font-size:11px"></div>
+      </div>
+      <div id="curve-stats"></div>
+      <details style="margin-top:6px"><summary class="text-muted" style="cursor:pointer;font-size:12px">Параметры фильтра</summary><div id="curve-params" style="font-size:12px;line-height:1.6;padding-top:6px"></div></details>
+    </div>
+    <div class="panel">
+      <div class="panel-header"><div class="panel-title">Сигналы и результат</div></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Токен</th><th>Сигнал</th><th>Вход</th><th>Пик → X</th><th>Сейчас</th><th>Держатели</th><th>Итог</th></tr></thead>
+          <tbody id="curve-calls"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-header"><div class="panel-title">Сейчас на кривой (заполнена ≥25%)</div></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Токен</th><th>Кривая</th><th>MCap</th><th>Возраст</th><th>Пок./прод. 5м</th><th>Vol 5м</th><th>Держатели</th><th>Статус</th></tr></thead>
+          <tbody id="curve-live"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- TAB 4: SETTINGS & LOGS -->
   <div id="tab-settings" class="shell hidden" style="margin:0;max-width:none;">
     <div class="panel">
@@ -1413,6 +1444,10 @@
     <span class="dock-badge" id="dock-cnt-journal">0</span>
     <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="3.5"/><path d="M7.5 14.5l3-3 2.5 2 3.5-4.5"/></svg>
     <span class="dock-lbl">Журнал</span>
+  </button>
+  <button class="dock-btn" data-tab="curve" type="button" aria-label="До миграции">
+    <svg viewBox="0 0 24 24"><path d="M9.5 3.5h5M10.5 3.5v5.2L5.4 17.3a2 2 0 0 0 1.7 3.2h9.8a2 2 0 0 0 1.7-3.2l-5.1-8.6V3.5"/><path d="M7.6 14.5h8.8"/></svg>
+    <span class="dock-lbl">Кривая</span>
   </button>
   <button class="dock-btn" data-tab="settings" type="button" aria-label="Настройки">
     <svg viewBox="0 0 24 24"><line x1="8" y1="4.5" x2="8" y2="19.5"/><circle cx="8" cy="14" r="2.3"/><line x1="16" y1="4.5" x2="16" y2="19.5"/><circle cx="16" cy="9.5" r="2.3"/></svg>
@@ -1632,6 +1667,7 @@ function canonLabelsInPlace(cs) {
 function hydrateChainSlice(target, slice, snapAt, chain = 'solana') {
   if (!slice) return;
   const c = normChain(chain);
+  if (slice.curve && Number(slice.curve.updatedAt || 0) >= Number(target.curve?.updatedAt || 0)) target.curve = slice.curve;
   const sigs = (slice.radar?.signals || []).filter(s => !isPurgedMint(s.mint));
   const snapNewer = !target.signals.length || (snapAt || 0) > (target.stats?.lastRunAt || 0);
   if (snapNewer) {
@@ -2835,6 +2871,7 @@ function buildBrowserState(chain = activeChain) {
       factorStats: computeBrowserFactorStats(jEntries, c),
       entries: jEntries
     },
+    curve: cs.curve || null,
     settings: BSTORE.settings,
     logs: BSTORE.logs
   };
@@ -2886,10 +2923,11 @@ function streamBadge(stream) {
   return 'b-stair';
 }
 function switchTab(tab) {
+  if (tab === 'curve' && activeChain === 'bsc') tab = 'radar';
   activeTab = tab;
   document.querySelectorAll('.tab-btn, .dock-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ['radar', 'wallets', 'journal', 'settings'].forEach(t => {
-    document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+  ['radar', 'wallets', 'journal', 'curve', 'settings'].forEach(t => {
+    document.getElementById('tab-' + t)?.classList.toggle('hidden', t !== tab);
   });
   if (window.innerWidth <= 820) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2898,6 +2936,8 @@ function switchTab(tab) {
 
 function updateChainChrome() {
   const meta = CHAIN_CFG[activeChain];
+  document.querySelectorAll('[data-tab="curve"]').forEach(b => { b.style.display = activeChain === 'bsc' ? 'none' : ''; });
+  if (activeChain === 'bsc' && activeTab === 'curve') switchTab('radar');
   const iconEl = document.getElementById('brand-icon');
   if (iconEl) {
     iconEl.textContent = meta.icon;
@@ -3071,6 +3111,7 @@ function renderAll() {
   renderRadar();
   renderWallets();
   renderJournal();
+  renderCurve();
   renderSettingsAndLogs();
   renderObsidianBento();
 }
@@ -3613,6 +3654,112 @@ function renderJournal() {
       </tr>
     `;
   }).join('');
+}
+
+function curveEsc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+function curveHttp(u) {
+  const v = String(u || '').trim();
+  if (/^https?:\/\//i.test(v)) return curveEsc(v);
+  if (/^@?[A-Za-z0-9_]{1,30}$/.test(v)) return 'https://x.com/' + v.replace(/^@/, '');
+  return '';
+}
+function curveSocials(so) {
+  so = so || {};
+  const out = [];
+  const tw = curveHttp(so.twitter), tg = curveHttp(so.telegram), web = curveHttp(so.website);
+  if (tw) out.push(`<a href="${tw}" target="_blank" rel="noreferrer noopener" title="X / Twitter">𝕏</a>`);
+  if (tg) out.push(`<a href="${tg}" target="_blank" rel="noreferrer noopener" title="Telegram">TG</a>`);
+  if (web) out.push(`<a href="${web}" target="_blank" rel="noreferrer noopener" title="Сайт">🌐</a>`);
+  return out.length ? out.join(' ') : '<span class="text-muted">нет соцсетей</span>';
+}
+function curveTokenCell(t) {
+  const mint = curveEsc(t.mint);
+  return `<div class="mono" style="font-weight:700"><a href="https://dexscreener.com/solana/${mint}" target="_blank" rel="noreferrer noopener" style="color:var(--info);text-decoration:none">$${curveEsc(t.symbol || '?')} ↗</a> <a href="https://pump.fun/coin/${mint}" target="_blank" rel="noreferrer noopener" style="font-size:10px;color:var(--fg-muted)">pump</a></div>
+    <div class="text-muted" style="font-size:10px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${curveEsc(t.name || '')}</div>`;
+}
+function curveHolders(t) {
+  const parts = [];
+  if (t.top10 != null) parts.push(`топ-10 ${Number(t.top10).toFixed(0)}%`);
+  if (t.devPct != null) parts.push(`дев ${Number(t.devPct).toFixed(1)}%`);
+  const smart = Number(t.smart || 0) > 0 ? `<span class="text-success" style="font-weight:700">🧠 ${Number(t.smart)}</span>` : '';
+  return `<div class="mono" style="font-size:11px">${parts.join(' • ') || '<span class="text-muted">—</span>'} ${smart}</div><div style="font-size:11px">${curveSocials(t.socials)}</div>`;
+}
+function curveBar(p) {
+  const v = Math.max(0, Math.min(100, Number(p || 0)));
+  return `<div style="display:flex;align-items:center;gap:6px"><div style="width:70px;height:6px;border-radius:3px;background:var(--seg-bg);overflow:hidden"><div style="width:${v}%;height:100%;background:${v >= 80 ? 'var(--success)' : 'var(--primary)'}"></div></div><span class="mono" style="font-size:11px">${v.toFixed(0)}%</span></div>`;
+}
+function renderCurve() {
+  const cv = STATE?.curve;
+  const cnt = document.getElementById('cnt-curve');
+  const feedEl = document.getElementById('curve-feed');
+  const statsEl = document.getElementById('curve-stats');
+  const paramsEl = document.getElementById('curve-params');
+  const callsEl = document.getElementById('curve-calls');
+  const liveEl = document.getElementById('curve-live');
+  if (!feedEl || !callsEl) return;
+  if (!cv) {
+    if (cnt) cnt.textContent = '0';
+    feedEl.textContent = '';
+    statsEl.innerHTML = '<div class="empty">Данные появятся после следующей публикации с ПК-раннера (поток pump.fun работает только на ПК).</div>';
+    paramsEl.innerHTML = '';
+    callsEl.innerHTML = '';
+    liveEl.innerHTML = '';
+    return;
+  }
+  const f = cv.feed || {};
+  const st = cv.stats || {};
+  if (cnt) cnt.textContent = st.total || 0;
+  const stale = Date.now() - Number(cv.updatedAt || 0) > 40 * 60 * 1000;
+  feedEl.innerHTML = `${f.connected && !stale ? '🟢 поток pump.fun' : '🔴 поток не обновляется'} • новых за час: ${f.createsLastHour || 0} • миграций: ${f.migrationsLastHour || 0} • на трекинге: ${f.trackedNow || 0} • ${fmtTimeHHMM(cv.updatedAt)}`;
+  const kpis = [
+    ['Сигналов', st.total || 0], ['С итогом (≥2ч)', st.matured || 0], ['Мигрировали', (st.pctMigrated || 0) + '%'],
+    ['2x+', (st.pct2x || 0) + '%'], ['5x+', (st.pct5x || 0) + '%'], ['10x+', (st.pct10x || 0) + '%'],
+    ['Слив', (st.pctDump || 0) + '%'], ['Медиана', (st.medianX || 0) + 'x'], ['Лучший', (st.bestX || 0) + 'x']
+  ];
+  statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;padding:2px 0 6px">' + kpis.map(([k, v]) =>
+    `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:16px">${v}</div></div>`
+  ).join('') + '</div>';
+  const p = cv.params || {};
+  paramsEl.innerHTML = `
+    <div>• <b>Источник:</b> все новые токены pump.fun (PumpPortal), цифры кривой — Dexscreener раз в минуту, держатели — Helius.</div>
+    <div>• <b>Кривая заполнена:</b> ${p.progressMin}–${p.progressMax}% (миграция на 100%), возраст токена ≤ ${p.maxAgeMin} мин.</div>
+    <div>• <b>Активность:</b> покупок за 5м ≥ ${p.minBuys5m}, покупки ≥ продажи × ${p.minBuySellRatio}, объём 5м ≥ $${p.minVol5mUsd}, за 1ч ≥ ${p.minBuys1h} покупок, цена за 5м не ниже ${p.minChg5m}%.</div>
+    <div>• <b>Держатели</b> (без самой кривой): топ-10 ≤ ${p.maxTop10Pct}%, один кошелёк ≤ ${p.maxSingleHolderPct}%, дев ≤ ${p.maxDevPct}%.</div>
+    <div>• <b>Score ≥ ${p.minScore}:</b> + скорость заполнения кривой, давление покупок, объём, наши смарт-кошельки среди держателей (+12 за каждый), соцсети; − концентрация топ-10 и доля дева.</div>
+    <div>• <b>Итог</b> считается от MCap в момент сигнала, трекинг 72ч, пик по минутным замерам (верхушки свечей могут быть выше).</div>`;
+
+  const calls = cv.calls || [];
+  callsEl.innerHTML = calls.length ? calls.map(c => {
+    const x = Number(c.maxX || 1);
+    const v = String(c.verdict || '');
+    const cls = v.includes('слив') ? 'b-danger' : x >= 5 ? 'b-wallet' : x >= 2 ? 'b-rev' : v === 'не мигрировал' ? 'b-danger' : 'b-neutral';
+    return `<tr>
+      <td>${curveTokenCell(c)}</td>
+      <td class="mono" style="font-size:11px">${fmtTimeHHMM(c.signalAt)}<div class="text-muted">score ${c.score ?? '—'}</div></td>
+      <td class="mono">${fmtUsd(c.entryMcap)}<div class="text-muted" style="font-size:10px">кривая ${Number(c.entryProgress || 0).toFixed(0)}%</div></td>
+      <td class="mono">${fmtUsd(c.peakMcap)} <span style="font-weight:700;color:${x >= 2 ? 'var(--success)' : 'var(--fg-muted)'}">${x.toFixed(2)}x</span></td>
+      <td class="mono">${fmtUsd(c.curMcap)}<div class="text-muted" style="font-size:10px">${c.migratedAt ? 'мигрировал ' + fmtTimeHHMM(c.migratedAt) : 'на кривой'}</div></td>
+      <td>${curveHolders(c)}</td>
+      <td><span class="badge ${cls}">${curveEsc(v)}</span></td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="text-muted" style="text-align:center;padding:18px">Сигналов пока нет — фильтр строгий, они появятся по мере того, как токены доходят до финальной части кривой.</td></tr>';
+
+  const live = cv.live || [];
+  liveEl.innerHTML = live.length ? live.map(t => {
+    const fin = t.stage === 'finalist';
+    return `<tr>
+      <td>${curveTokenCell(t)}</td>
+      <td>${curveBar(t.progress)}</td>
+      <td class="mono">${fmtUsd(t.mcap)}</td>
+      <td class="mono">${t.ageMin} мин</td>
+      <td class="mono">${t.buys5m || 0}/${t.sells5m || 0}<div class="text-muted" style="font-size:10px">${Number(t.chg5m || 0) > 0 ? '+' : ''}${Number(t.chg5m || 0).toFixed(0)}% за 5м</div></td>
+      <td class="mono">${fmtUsd(t.vol5m)}</td>
+      <td>${curveHolders(t)}</td>
+      <td>${fin ? '<span class="badge b-wallet">финалист</span>' : `<span class="text-muted" style="font-size:11px">${curveEsc(t.reject || 'наблюдение')}</span>`}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="8" class="text-muted" style="text-align:center;padding:18px">Сейчас нет токенов, заполнивших кривую хотя бы на 25%.</td></tr>';
 }
 
 function renderSettingsAndLogs() {

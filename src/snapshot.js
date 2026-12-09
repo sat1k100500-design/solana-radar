@@ -29,6 +29,13 @@ function buildChainSlice(chain) {
 function buildFullSnapshot() {
   const s = getSettings();
   const sol = buildChainSlice('solana');
+  // «До миграции» lives only in the local PC runner; elsewhere keep the last published block
+  let curve = null;
+  try { curve = require('./curveWatch').getCurveSnapshot(); } catch {}
+  if (!curve) {
+    try { curve = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.chains?.solana?.curve || null; } catch {}
+  }
+  sol.curve = curve;
   const bsc = buildChainSlice('bsc');
 
   return {
