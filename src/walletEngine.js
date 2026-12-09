@@ -338,6 +338,14 @@ function recalculateKeylessWallets(chain = 'solana') {
       }
     }
 
+    // Solana: "bought 2 of our tokens before they peaked 2x" says nothing about whether the wallet profits
+    // (peak ≠ exit, and our journal is a tiny slice of its trades). Only a Helius PnL audit can promote.
+    if (c === 'solana' && (tier === 'S' || tier === 'A')) {
+      role = `Кандидат · ${role}`;
+      tier = 'WATCH';
+      promoted--;
+    }
+
     const outcomeScore = (hits2x * 28) + (hits3x * 16) - (rugs * 22);
     const sizeScore = Math.min(25, Math.log10(Math.max(100, avgBuy)) * 8);
     const holdBias = totalBuy > totalSell ? 12 : 5;
@@ -386,11 +394,14 @@ function recalculateKeylessWallets(chain = 'solana') {
  * Deep Helius Enhanced Transactions audit for a single Solana wallet (Zero-Sniper, transfer-safe PnL).
  */
 async function auditWalletWithHelius(address, apiKey) {
-  const swaps = await getHeliusWalletSwaps(address, apiKey, 80);
+  const swaps = await getHeliusWalletSwaps(address, apiKey, 300);
   if (!swaps.length) return null;
 
   const byMint = new Map();
   let minTs = Infinity;
+  let tradeCount = 0;
+  let tradeMinTs = Infinity;
+  let tradeMaxTs = 0;
   let maxTs = 0;
 
   for (const tx of swaps) {
@@ -399,11 +410,27 @@ async function auditWalletWithHelius(address, apiKey) {
     if (ts < minTs) minTs = ts;
     if (ts > maxTs) maxTs = ts;
 
+    // Real balance change (native lamports + the wallet's WSOL accounts). Summing transfers double-counts
+    // routes that wrap/unwrap WSOL (WSOL in + close-account SOL out = the same SOL twice), which made
+    // ordinary sells look like 2x.
     let solDelta = 0;
-    for (const nt of tx.nativeTransfers || []) {
-      const amt = Number(nt.amount || 0) / 1e9;
-      if (nt.fromUserAccount === address) solDelta -= amt;
-      if (nt.toUserAccount === address) solDelta += amt;
+    const ownData = (tx.accountData || []).find((a) => a.account === address);
+    const useBalances = ownData && Number.isFinite(Number(ownData.nativeBalanceChange));
+    if (useBalances) {
+      solDelta = Number(ownData.nativeBalanceChange) / 1e9;
+      for (const a of tx.accountData || []) {
+        for (const tb of a.tokenBalanceChanges || []) {
+          if (tb.userAccount !== address || tb.mint !== WSOL_MINT) continue;
+          const raw = tb.rawTokenAmount || {};
+          solDelta += Number(raw.tokenAmount || 0) / Math.pow(10, Number(raw.decimals ?? 9));
+        }
+      }
+    } else {
+      for (const nt of tx.nativeTransfers || []) {
+        const amt = Number(nt.amount || 0) / 1e9;
+        if (nt.fromUserAccount === address) solDelta -= amt;
+        if (nt.toUserAccount === address) solDelta += amt;
+      }
     }
 
     const tokenDeltas = new Map();
@@ -411,8 +438,10 @@ async function auditWalletWithHelius(address, apiKey) {
       const amt = Number(tt.tokenAmount || 0);
       if (!tt.mint || amt <= 0) continue;
       if (tt.mint === WSOL_MINT) {
-        if (tt.fromUserAccount === address) solDelta -= amt;
-        if (tt.toUserAccount === address) solDelta += amt;
+        if (!useBalances) {
+          if (tt.fromUserAccount === address) solDelta -= amt;
+          if (tt.toUserAccount === address) solDelta += amt;
+        }
         continue;
       }
       if (BLACKLIST_MINTS.has(tt.mint)) continue;
@@ -431,6 +460,9 @@ async function auditWalletWithHelius(address, apiKey) {
       }
     }
     if (!primaryMint || Math.abs(solDelta) < 0.05) continue;
+    tradeCount++;
+    if (ts < tradeMinTs) tradeMinTs = ts;
+    if (ts > tradeMaxTs) tradeMaxTs = ts;
 
     if (!byMint.has(primaryMint)) {
       byMint.set(primaryMint, { solIn: 0, solOut: 0, firstBuyTs: Infinity, firstSellTs: 0, buys: 0, sells: 0 });
@@ -452,25 +484,38 @@ async function auditWalletWithHelius(address, apiKey) {
   const holdMins = [];
   const buySizes = [];
   let realizedPnlSol = 0;
+  let staleOpenCount = 0;
+  const staleOpenCutoff = Date.now() - 12 * 3600 * 1000;
 
   for (const [, st] of byMint.entries()) {
-    if (st.solIn < 0.1) continue;
+    // Only tokens whose buy is inside the fetched window: a sell of a bag bought before the window
+    // shows SOL out with no SOL in and fakes 100x+ "wins".
+    if (st.buys === 0 || st.solIn < 0.1) continue;
+    if (st.sells > 0 && st.firstSellTs < st.firstBuyTs) continue;
     buySizes.push(st.solIn / Math.max(1, st.buys));
 
     if (st.solOut > 0) {
       const mult = st.solOut / st.solIn;
+      if (mult > 100) continue; // implausible → partial history, don't let it dominate
       closedRois.push(mult);
       realizedPnlSol += (st.solOut - st.solIn);
       if (mult >= 1.15) winMultipliers.push(mult);
       if (st.firstBuyTs < Infinity && st.firstSellTs > st.firstBuyTs) {
         holdMins.push((st.firstSellTs - st.firstBuyTs) / 60000);
       }
+    } else if (st.firstBuyTs < staleOpenCutoff) {
+      // Bought 12h+ ago and never sold: for memes that is almost always a dead bag. Count it as a loss,
+      // otherwise wallets that never sell losers look like 80% winners.
+      staleOpenCount++;
+      closedRois.push(0);
+      realizedPnlSol -= st.solIn;
     }
   }
 
-  const spanHours = Math.max(0.1, (maxTs - minTs) / (3600 * 1000));
+  // Bot heuristics on actual trades only (the unfiltered history also holds transfers / ATA inits)
+  const spanHours = tradeCount > 1 ? Math.max(0.1, (tradeMaxTs - tradeMinTs) / (3600 * 1000)) : Math.max(0.1, (maxTs - minTs) / (3600 * 1000));
   const spanDays = Math.max(1, spanHours / 24);
-  const tradesPerDay = Number((swaps.length / spanDays).toFixed(1));
+  const tradesPerDay = Number((tradeCount / spanDays).toFixed(1));
   const avgHoldMin = holdMins.length
     ? Number((holdMins.reduce((a, b) => a + b, 0) / holdMins.length).toFixed(1))
     : 0;
@@ -509,31 +554,29 @@ async function auditWalletWithHelius(address, apiKey) {
   let isBanned = 0;
   let banReason = null;
 
-  if ((swaps.length >= 75 && spanHours < 3) || tradesPerDay > 120) {
+  // >250 trades/day = bot; 150–250/day = human-ish but impossible to follow by hand → never promoted
+  if ((tradeCount >= 75 && spanHours < 3) || tradesPerDay > 250) {
     tier = 'BANNED';
     role = 'Spam Bot';
     isBanned = 1;
-    banReason = swaps.length >= 75 && spanHours < 3
-      ? `HFT bot (${swaps.length} swaps in ${spanHours.toFixed(1)}h)`
+    banReason = tradeCount >= 75 && spanHours < 3
+      ? `HFT bot (${tradeCount} swaps in ${spanHours.toFixed(1)}h)`
       : `Too many swaps/day (${tradesPerDay})`;
   } else if (holdMins.length >= 3 && avgHoldMin < 10) {
     tier = 'BANNED';
     role = 'Sniper/Scalp Bot';
     isBanned = 1;
     banReason = `Avg hold too short (${avgHoldMin}m)`;
-  } else if (cexName && swaps.length <= 12 && avgBetSol >= 3) {
+  } else if (cexName && tradeCount <= 12 && avgBetSol >= 3) {
     tier = 'CEX';
     role = `Fresh ${cexName}`;
   } else if (
-    (closedRois.length >= 4 && winrate >= 48 && medianX >= 1.8 && avgBetSol >= 1.0 && realizedPnlSol >= 3) ||
-    (closedRois.length >= 3 && avgHoldMin >= 20 && realizedPnlSol >= 20 && medianX >= 2.0)
+    tradesPerDay <= 150 && closedRois.length >= 6 && winrate >= 40 && medianX >= 1.5 && avgBetSol >= 0.5 && realizedPnlSol >= 5
   ) {
     tier = 'S';
-    role = realizedPnlSol >= 20 ? 'PnL Monster' : 'Dip Buyer';
+    role = realizedPnlSol >= 20 ? 'PnL Monster' : 'Proven Trader';
   } else if (
-    (closedRois.length >= 3 && winrate >= 42 && medianX >= 1.5 && avgBetSol >= 0.7 && realizedPnlSol > 0) ||
-    (closedRois.length >= 2 && winrate >= 50 && medianX >= 1.8 && avgBetSol >= 1.0 && realizedPnlSol >= 1.5) ||
-    (closedRois.length >= 3 && avgHoldMin >= 20 && realizedPnlSol >= 10 && medianX >= 1.5)
+    tradesPerDay <= 150 && closedRois.length >= 5 && winrate >= 35 && avgBetSol >= 0.3 && realizedPnlSol >= 2
   ) {
     tier = 'A';
     role = realizedPnlSol >= 10 ? 'Asymmetric Pro' : 'Accumulator';
@@ -588,7 +631,7 @@ async function auditWalletWithHelius(address, apiKey) {
     nowTs
   );
 
-  return { address, tier, role, winrate, medianX, avgHoldMin, avgBetSol, tradesPerDay, pnlSol: Number(realizedPnlSol.toFixed(2)), closedCount: closedRois.length };
+  return { address, tier, role, winrate, medianX, avgHoldMin, avgBetSol, tradesPerDay, pnlSol: Number(realizedPnlSol.toFixed(2)), closedCount: closedRois.length, staleOpenCount, swapsSeen: tradeCount, spanHours: Number(spanHours.toFixed(1)) };
 }
 
 /**
@@ -733,6 +776,13 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
     };
     for (const addr of manualUnaudited) enqueue({ address: addr, symbol: '', mint: '' });
     for (const w of staleTierWallets) enqueue({ address: w.address, symbol: '', mint: '', prevTier: w.tier });
+    const keylessCandidates = db.prepare(`
+      SELECT address FROM wallets
+      WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND audited_at IS NULL AND role LIKE 'Кандидат%'
+      ORDER BY score DESC, tokens_hit DESC
+      LIMIT 4
+    `).all();
+    for (const w of keylessCandidates) enqueue({ address: w.address, symbol: '', mint: '' });
     for (const cand of holderCandidates) enqueue(cand);
 
     let heliusReaudited = 0;
@@ -814,7 +864,7 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
   for (const w of topWallets) {
     let swaps = [];
     try {
-      swaps = await getHeliusWalletSwaps(w.address, settings.heliusApiKey, 20);
+      swaps = await getHeliusWalletSwaps(w.address, settings.heliusApiKey, 40);
       walletsChecked++;
     } catch {
       continue;

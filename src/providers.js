@@ -386,10 +386,24 @@ async function getTokenSecurityReport(mint, chain = 'solana') {
 
 async function getHeliusWalletSwaps(wallet, apiKey, limit = 80) {
   if (!wallet || !apiKey) return [];
-  return cached(`helius:swaps:${wallet}`, 300_000, async () => {
-    const url = `https://api.helius.xyz/v0/addresses/${wallet}/transactions?api-key=${encodeURIComponent(apiKey)}&type=SWAP&limit=${limit}`;
-    const data = await heliusLimiter.schedule(() => fetchJson(url));
-    return Array.isArray(data) ? data : [];
+  // No type=SWAP filter: Helius tags pump.fun / PumpSwap trades as UNKNOWN, so the filter hid most memecoin trades.
+  // Callers parse native+token transfers themselves. At most 100 per page: page backwards with `before`.
+  return cached(`helius:swaps:${wallet}:${limit}`, 300_000, async () => {
+    // Dust-airdrop spam (someone else pays the fee) floods many wallets' history: keep only txs the wallet signed
+    const out = [];
+    let before = '';
+    const maxPages = Math.min(4, Math.ceil(limit / 100) + 1);
+    for (let p = 0; p < maxPages && out.length < limit; p++) {
+      const page = 100;
+      const url = `https://api.helius.xyz/v0/addresses/${wallet}/transactions?api-key=${encodeURIComponent(apiKey)}&limit=${page}${before ? `&before=${before}` : ''}`;
+      const data = await heliusLimiter.schedule(() => fetchJson(url));
+      if (!Array.isArray(data) || !data.length) break;
+      for (const tx of data) if (!tx.feePayer || tx.feePayer === wallet) out.push(tx);
+      if (data.length < page) break;
+      before = data[data.length - 1].signature;
+      if (!before) break;
+    }
+    return out;
   });
 }
 
