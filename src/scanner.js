@@ -212,6 +212,20 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   } else {
     if (sec?.mintAuthority) rejectReasons.push('Mint authority active');
     if (sec?.freezeAuthority) rejectReasons.push('Freeze authority active');
+    // Staged pool (AU79/ACR/QRL family, 2026-12-10): a real pump.fun migration starts at liq/MCap ≈ 0.4 and only
+    // falls as price rises, so liquidity ≥ 0.8 × MCap means a hand-made pool. Journal: 9 such entries, 9 ended in a rug.
+    if (mcap > 0 && liquidity >= mcap * 0.8) {
+      rejectReasons.push(`Подставной пул: ликвидность $${Math.round(liquidity / 1000)}K ≥ капы $${Math.round(mcap / 1000)}K`);
+    }
+    // pump.fun burns LP on migration; unlocked LP on a PumpSwap pool = a manually created pool the owner can pull
+    const lpUnlocked = (sec?.risks || []).find((r) => /LP Unlocked/i.test(r?.name || ''));
+    if (pair.dexId === 'pumpswap' && lpUnlocked && parseFloat(lpUnlocked.value) >= 50) {
+      rejectReasons.push(`LP не сожжён (${lpUnlocked.value}) — пул можно вытащить`);
+    }
+  }
+  // Hourly volume dozens of times the MCap = bots trading with themselves (live tokens stay < 5x)
+  if (mcap > 0 && vol1h / mcap >= 15) {
+    rejectReasons.push(`Wash-бот объем (Vol1h/MCap ${Math.round(vol1h / mcap)}x)`);
   }
   if (structure.isPaintedStaircase) {
     rejectReasons.push(`Нарисованная лесенка: ${Math.round(structure.paintedUpShare * 100)}% свечей вверх без откатов (бот-объём)`);
