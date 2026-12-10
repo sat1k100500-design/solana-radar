@@ -68,6 +68,24 @@ for (const col of ['signal_buys5m INTEGER', 'signal_sells5m INTEGER', 'signal_vo
   'src TEXT', 'e5_json TEXT', 'e15_json TEXT']) {
   try { db.exec(`ALTER TABLE curve_tokens ADD COLUMN ${col}`); } catch { /* exists */ }
 }
+// Price path of every call after the signal (peak/min alone don't say whether a stop or a take-profit came first;
+// needed to backtest exits honestly before any auto-buying). A point is written when MCap moved ≥0.5% or every 10 min.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS curve_call_path (
+    mint TEXT NOT NULL, ts INTEGER NOT NULL, mcap REAL, buys5m INTEGER, sells5m INTEGER, vol5m REAL, migrated INTEGER,
+    PRIMARY KEY (mint, ts)
+  ) WITHOUT ROWID;
+`);
+const pathLast = new Map(); // mint → { ts, mcap } of the last stored point
+let pathPrunedAt = 0;
+const insPath = db.prepare('INSERT OR IGNORE INTO curve_call_path (mint, ts, mcap, buys5m, sells5m, vol5m, migrated) VALUES (?, ?, ?, ?, ?, ?, ?)');
+function recordCallPath(t, now) {
+  const last = pathLast.get(t.mint);
+  const mcap = Number(t.mcap || 0);
+  if (last && now - last.ts < 600_000 && last.mcap > 0 && Math.abs(mcap / last.mcap - 1) < 0.005) return;
+  insPath.run(t.mint, now, Math.round(mcap), t.buys5m, t.sells5m, Math.round(Number(t.vol5m || 0)), t.migrated_at ? 1 : 0);
+  pathLast.set(t.mint, { ts: now, mcap });
+}
 const YOUNG_CHECKPOINTS_MIN = [2, 5, 9, 14, 20, 25];
 const HOT_PROGRESS = 8;
 const SCORE_VERSION = 2; // 1 = until 2026-12-10 (top-10 penalty, socials weight); 2 = top-10 bonus, no socials
@@ -352,6 +370,7 @@ async function pollCurve() {
   try {
     // Housekeeping: drop un-called tokens older than 24h
     db.prepare('DELETE FROM curve_tokens WHERE signal_at IS NULL AND created_at < ?').run(now - 72 * 3600_000);
+    if (now - pathPrunedAt > 3600_000) { pathPrunedAt = now; db.prepare('DELETE FROM curve_call_path WHERE ts < ?').run(now - 30 * 86400_000); }
 
     const rows = db.prepare(`
       SELECT * FROM curve_tokens
@@ -494,6 +513,7 @@ async function pollCurve() {
       const minM = isCalled ? (Number(r.post_min_mcap || 0) > 0 ? Math.min(Number(r.post_min_mcap), mcap || Infinity) : mcap) : null;
       upd.run(now, mcap, t.progress, t.max_progress, t.buys5m, t.sells5m, t.buys1h, t.sells1h, t.vol5m, t.vol1h, t.chg5m,
         peak, minM, isCalled ? mcap : null, isCalled ? 'called' : stage, reject, t.score, r.mint);
+      if (isCalled && mcap > 0) { try { recordCallPath(t, now); } catch {} }
       if (stage === 'missed') markDead.run(r.mint); // migrated without our call → nothing more to track
     }
     return stats;
