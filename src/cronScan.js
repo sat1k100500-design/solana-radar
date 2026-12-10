@@ -68,7 +68,7 @@ async function main() {
 
   if (hasHelius) {
     try {
-      const wRes = await runWalletDiscovery('solana', { maxHeliusAudits: 12 });
+      const wRes = await runWalletDiscovery('solana', { maxHeliusAudits: 3 });
       console.log('[cron] Helius wallet discovery (solana):', JSON.stringify(wRes));
     } catch (err) {
       console.error('[cron] Helius wallet discovery failed:', err?.message || err);

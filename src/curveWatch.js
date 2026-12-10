@@ -128,15 +128,9 @@ function curveProgressFromMcapSol(mcapSol) {
   return Math.max(0, Math.min(100, ((vSol - 30) / REAL_SOL_TO_COMPLETE) * 100));
 }
 
+const heliusGate = require('./heliusGate');
 async function heliusRpc(apiKey, method, params) {
-  const res = await fetch(`https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(apiKey)}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    signal: AbortSignal.timeout(12_000)
-  });
-  if (!res.ok) return null;
-  return res.json();
+  try { return await heliusGate.heliusRpc(apiKey, method, params, 'live'); } catch { return null; }
 }
 
 let smartCache = { at: 0, set: new Set() };

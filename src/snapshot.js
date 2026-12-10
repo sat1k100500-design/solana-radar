@@ -220,6 +220,15 @@ function hydrateDbFromSnapshot() {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  const updWalletFwd = db.prepare(`
+    UPDATE wallets SET
+      fwd_wins = COALESCE(?, fwd_wins), fwd_losses = COALESCE(?, fwd_losses), fwd_flats = COALESCE(?, fwd_flats),
+      fwd_status = COALESCE(?, fwd_status),
+      fwd_block_until = MAX(COALESCE(fwd_block_until, 0), ?),
+      last_sig = COALESCE(last_sig, ?)
+    WHERE address = ?
+  `);
+
   const insFav = db.prepare('INSERT OR IGNORE INTO favorites (mint, symbol, created_at, chain) VALUES (?, ?, ?, ?)');
 
   let jInserted = 0;
@@ -405,6 +414,13 @@ function hydrateDbFromSnapshot() {
         Number(w.last_seen_at || now), w.audited_at ?? null, Number(w.created_at || now), chainName
       );
       if (info.changes > 0) wCount++;
+      // forward-record state must survive a hand-over to the GitHub fallback and back
+      if (w.fwd_status || w.fwd_block_until || w.last_sig) {
+        updWalletFwd.run(
+          w.fwd_wins ?? null, w.fwd_losses ?? null, w.fwd_flats ?? null, w.fwd_status ?? null,
+          Number(w.fwd_block_until || 0), w.last_sig ?? null, addr
+        );
+      }
     }
   }
 

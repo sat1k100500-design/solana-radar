@@ -5,7 +5,7 @@ const dexLimiter = new RateLimiter(500); // <=120 req/min (Dexscreener blocked o
 const geckoLimiter = new RateLimiter(2300); // ~26 req/min to stay safely under GeckoTerminal free tier
 const rugLimiter = new RateLimiter(650);
 const bscSecLimiter = new RateLimiter(500);
-const heliusLimiter = new RateLimiter(450);
+const { heliusEnhanced, heliusRpc } = require('./heliusGate');
 
 const cache = new TTLCache(2000);
 
@@ -431,7 +431,7 @@ async function getTokenSecurityReport(mint, chain = 'solana') {
 
 // --- Helius Enhanced API (Solana Optional Free Key for Deep Wallet Audit & Live Tracking) ---
 
-async function getHeliusWalletSwaps(wallet, apiKey, limit = 80) {
+async function getHeliusWalletSwaps(wallet, apiKey, limit = 80, priority = 'live') {
   if (!wallet || !apiKey) return [];
   // No type=SWAP filter: Helius tags pump.fun / PumpSwap trades as UNKNOWN, so the filter hid most memecoin trades.
   // Callers parse native+token transfers themselves. At most 100 per page: page backwards with `before`.
@@ -439,11 +439,11 @@ async function getHeliusWalletSwaps(wallet, apiKey, limit = 80) {
     // Dust-airdrop spam (someone else pays the fee) floods many wallets' history: keep only txs the wallet signed
     const out = [];
     let before = '';
-    const maxPages = Math.min(4, Math.ceil(limit / 100) + 1);
+    const maxPages = Math.min(3, Math.ceil(limit / 100)); // 100 credits per page
     for (let p = 0; p < maxPages && out.length < limit; p++) {
-      const page = 100;
+      const page = Math.min(100, Math.max(10, limit));
       const url = `https://api.helius.xyz/v0/addresses/${wallet}/transactions?api-key=${encodeURIComponent(apiKey)}&limit=${page}${before ? `&before=${before}` : ''}`;
-      const data = await heliusLimiter.schedule(() => fetchJson(url));
+      const data = await heliusEnhanced(url, priority);
       if (!Array.isArray(data) || !data.length) break;
       for (const tx of data) if (!tx.feePayer || tx.feePayer === wallet) out.push(tx);
       if (data.length < page) break;
@@ -458,7 +458,7 @@ async function getHeliusWalletFunding(wallet, apiKey) {
   if (!wallet || !apiKey) return null;
   return cached(`helius:fund:${wallet}`, 3_600_000, async () => {
     const url = `https://api.helius.xyz/v0/addresses/${wallet}/transactions?api-key=${encodeURIComponent(apiKey)}&type=TRANSFER&limit=25`;
-    const data = await heliusLimiter.schedule(() => fetchJson(url));
+    const data = await heliusEnhanced(url, 'bulk');
     return Array.isArray(data) ? data : [];
   });
 }
@@ -470,16 +470,7 @@ async function getHeliusWalletFunding(wallet, apiKey) {
 async function getHeliusTopHolders(mint, apiKey, maxCount = 15) {
   if (!mint || !apiKey) return [];
   return cached(`helius:holders:${mint}`, 600_000, async () => {
-    const rpcUrl = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(apiKey)}`;
-    const rpcCall = (method, params) => heliusLimiter.schedule(async () => {
-      const res = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
-      });
-      if (!res.ok) return null;
-      return res.json();
-    });
+    const rpcCall = (method, params) => heliusRpc(apiKey, method, params, 'bulk').catch(() => null);
 
     const largest = await rpcCall('getTokenLargestAccounts', [mint]);
     const accounts = largest?.result?.value || [];
@@ -513,14 +504,16 @@ async function getHeliusTopHolders(mint, apiKey, maxCount = 15) {
 async function getHeliusPoolEarlyTraders(poolOrMint, apiKey, maxCount = 15) {
   if (!poolOrMint || !apiKey) return [];
   return cached(`helius:traders:${poolOrMint}`, 600_000, async () => {
-    const url = `https://api.helius.xyz/v0/addresses/${poolOrMint}/transactions?api-key=${encodeURIComponent(apiKey)}&type=SWAP&limit=50`;
-    const txs = await heliusLimiter.schedule(() => fetchJson(url));
+    // no type=SWAP: pump.fun / PumpSwap trades are tagged UNKNOWN by Helius and were invisible
+    const url = `https://api.helius.xyz/v0/addresses/${poolOrMint}/transactions?api-key=${encodeURIComponent(apiKey)}&limit=100`;
+    const txs = await heliusEnhanced(url, 'bulk');
     if (!Array.isArray(txs) || !txs.length) return [];
 
     const stats = new Map();
     for (const tx of txs) {
       const w = tx?.feePayer;
       if (!w || w.length < 32 || w.length > 48) continue;
+      if (!(tx.tokenTransfers || []).length) continue; // not a trade
       if (!stats.has(w)) stats.set(w, { count: 0, solVolume: 0 });
       const st = stats.get(w);
       st.count++;
@@ -537,7 +530,14 @@ async function getHeliusPoolEarlyTraders(poolOrMint, apiKey, maxCount = 15) {
   });
 }
 
+/** Newest signature of an address (1 RPC credit): lets callers skip a 100-credit history fetch when nothing changed. */
+async function getLatestSignature(address, apiKey) {
+  const r = await heliusRpc(apiKey, 'getSignaturesForAddress', [address, { limit: 1 }]);
+  return r?.result?.[0]?.signature || null;
+}
+
 module.exports = {
+  getLatestSignature,
   getDexHealth,
   getDexCandidateMints,
   getDexTokensBatch,

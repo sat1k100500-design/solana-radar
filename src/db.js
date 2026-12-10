@@ -166,6 +166,13 @@ for (const sql of [
   "ALTER TABLE wallet_trades ADD COLUMN chain TEXT DEFAULT 'solana'",
   "ALTER TABLE signal_journal ADD COLUMN chain TEXT DEFAULT 'solana'",
   "ALTER TABLE favorites ADD COLUMN chain TEXT DEFAULT 'solana'",
+  // smart-wallet forward record (smartTrack.js) + newest seen signature for cheap Helius polling
+  'ALTER TABLE wallets ADD COLUMN fwd_wins INTEGER',
+  'ALTER TABLE wallets ADD COLUMN fwd_losses INTEGER',
+  'ALTER TABLE wallets ADD COLUMN fwd_flats INTEGER',
+  'ALTER TABLE wallets ADD COLUMN fwd_status TEXT',
+  'ALTER TABLE wallets ADD COLUMN fwd_block_until INTEGER',
+  'ALTER TABLE wallets ADD COLUMN last_sig TEXT',
   'CREATE INDEX IF NOT EXISTS idx_signals_chain ON signals(chain, updated_at)',
   'CREATE INDEX IF NOT EXISTS idx_wallets_chain ON wallets(chain, tier)',
   'CREATE INDEX IF NOT EXISTS idx_wt_chain_ts ON wallet_trades(chain, ts)',

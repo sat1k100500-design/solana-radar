@@ -1,5 +1,6 @@
 const { db, getSettings, addLog } = require('./db');
 const { recordSmartCall, updateSmartCalls } = require('./smartTrack');
+const { heliusAvailable } = require('./heliusGate');
 const { BLACKLIST_MINTS, KNOWN_CEX_WALLETS, CHAIN_META, normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
 const {
   getDexCandidateMints,
@@ -9,10 +10,13 @@ const {
   getHeliusWalletSwaps,
   getHeliusWalletFunding,
   getHeliusTopHolders,
-  getHeliusPoolEarlyTraders
+  getHeliusPoolEarlyTraders,
+  getLatestSignature
 } = require('./providers');
 
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+let lastHeliusDiscoveryAt = 0; // Helius discovery/audit block runs at most every HELIUS_DISCOVERY_MIN
+const lastSigByWallet = new Map(); // newest seen signature per smart wallet (skip history fetch when unchanged)
 
 /**
  * Filter MEV/Wash trades from a pool's recent trades list.
@@ -395,7 +399,7 @@ function recalculateKeylessWallets(chain = 'solana') {
  * Deep Helius Enhanced Transactions audit for a single Solana wallet (Zero-Sniper, transfer-safe PnL).
  */
 async function auditWalletWithHelius(address, apiKey) {
-  const swaps = await getHeliusWalletSwaps(address, apiKey, 300);
+  const swaps = await getHeliusWalletSwaps(address, apiKey, 200, 'bulk');
   if (!swaps.length) return null;
 
   const byMint = new Map();
@@ -533,7 +537,7 @@ async function auditWalletWithHelius(address, apiKey) {
     : 1.0;
 
   let cexName = null;
-  try {
+  if (tradeCount <= 12) try {
     const transfers = await getHeliusWalletFunding(address, apiKey);
     if (Array.isArray(transfers) && transfers.length <= 12) {
       for (const tx of transfers) {
@@ -632,6 +636,13 @@ async function auditWalletWithHelius(address, apiKey) {
     nowTs
   );
 
+  // A forward-record demotion (smartTrack) blocks re-promotion by this history audit for its full term
+  const blocked = db.prepare('SELECT fwd_block_until FROM wallets WHERE address = ? AND is_manual = 0').get(address);
+  if (Number(blocked?.fwd_block_until || 0) > nowTs && ['S', 'A', 'CEX'].includes(tier)) {
+    db.prepare("UPDATE wallets SET tier = 'WATCH' WHERE address = ?").run(address);
+    tier = 'WATCH';
+  }
+
   return { address, tier, role, winrate, medianX, avgHoldMin, avgBetSol, tradesPerDay, pnlSol: Number(realizedPnlSol.toFixed(2)), closedCount: closedRois.length, staleOpenCount, swapsSeen: tradeCount, spanHours: Number(spanHours.toFixed(1)) };
 }
 
@@ -643,7 +654,7 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
   const c = normalizeChain(chain);
   const meta = CHAIN_META[c];
   const settings = getSettings();
-  const maxHeliusAudits = Number(options.maxHeliusAudits || 12);
+  const maxHeliusAudits = Number(options.maxHeliusAudits || 3);
   addLog('wallets', `[${meta.label}] Запуск цикла поиска смарт-кошельков по победителям...`);
 
   const pools = await getGeckoPools(c);
@@ -692,7 +703,13 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
   let heliusAudited = 0;
   let heliusPromoted = 0;
   let heliusBanned = 0;
-  if (c === 'solana' && settings.heliusApiKey) {
+  const discoveryEveryMs = Number(process.env.HELIUS_DISCOVERY_MIN || 120) * 60_000;
+  // GitHub Actions runs are fresh processes (no memory of the last run): only the even-hour run does Helius discovery
+  const heliusDue = process.env.GITHUB_ACTIONS
+    ? (new Date().getUTCHours() % 2 === 0 && new Date().getUTCMinutes() < 20)
+    : Date.now() - lastHeliusDiscoveryAt >= discoveryEveryMs;
+  if (c === 'solana' && settings.heliusApiKey && heliusDue && heliusAvailable('enhanced', 'bulk')) {
+    lastHeliusDiscoveryAt = Date.now();
     const staleCutoff = Date.now() - 24 * 3600 * 1000;
     const auditedSet = new Set(
       db.prepare("SELECT address FROM wallets WHERE COALESCE(chain, 'solana') = 'solana' AND (is_banned = 1 OR audited_at >= ?)")
@@ -721,8 +738,8 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
       holderCandidates.push({ address: addr, symbol, mint });
     };
 
-    for (const wm of winnerMints.slice(0, 6)) {
-      try {
+    for (const [wi, wm] of winnerMints.slice(0, 6).entries()) {
+      if (wi < 3) try {
         // Mine early/active traders from Helius Enhanced SWAP history on the pool/mint
         const earlyTraders = await getHeliusPoolEarlyTraders(wm.poolAddress || wm.mint, settings.heliusApiKey, 10);
         for (const tAddr of earlyTraders) pushCand(tAddr, wm.symbol, wm.mint);
@@ -838,7 +855,7 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
 
   const meta = CHAIN_META[c];
   const topWallets = db.prepare(`
-    SELECT address, label, tier, pnl_sol, score
+    SELECT address, label, tier, pnl_sol, score, last_sig
     FROM wallets
     WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND tier IN ('S', 'A', 'CEX')
       AND (is_manual = 1 OR audited_at IS NOT NULL)
@@ -869,7 +886,11 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
   for (const w of topWallets) {
     let swaps = [];
     try {
-      swaps = await getHeliusWalletSwaps(w.address, settings.heliusApiKey, 40);
+      const sig = await getLatestSignature(w.address, settings.heliusApiKey);
+      const prevSig = lastSigByWallet.get(w.address) || w.last_sig || null;
+      if (sig && prevSig === sig) continue; // no new activity → no 100-credit fetch
+      swaps = await getHeliusWalletSwaps(w.address, settings.heliusApiKey, 50);
+      if (sig) { lastSigByWallet.set(w.address, sig); db.prepare('UPDATE wallets SET last_sig = ? WHERE address = ?').run(sig, w.address); }
       walletsChecked++;
     } catch {
       continue;
@@ -910,7 +931,14 @@ async function scanSmartWalletBuys(chain = 'solana', maxWallets = 10) {
       }
 
       const acc = (tx.accountData || []).find((a) => a.account === w.address);
-      const solDelta = Number(acc?.nativeBalanceChange || 0) / 1e9;
+      let solDelta = Number(acc?.nativeBalanceChange || 0) / 1e9;
+      for (const a of tx.accountData || []) {
+        for (const tb of a.tokenBalanceChanges || []) {
+          if (tb.userAccount !== w.address || tb.mint !== WSOL_MINT) continue;
+          const raw = tb.rawTokenAmount || {};
+          solDelta += Number(raw.tokenAmount || 0) / Math.pow(10, Number(raw.decimals ?? 9));
+        }
+      }
       const sig = tx.signature || `${w.address}:${tsMs}`;
 
       if (receivedMint && (solDelta < -0.05 || stableSpent >= 20)) {

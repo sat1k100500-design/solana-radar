@@ -135,7 +135,7 @@ async function main() {
     if (!yielding && Date.now() - lastSlow >= SLOW_MIN * 60_000) {
       lastSlow = Date.now();
       await step('journal outcomes', () => updateJournalOutcomes());
-      if (hasHelius) await step('wallets sol', () => runWalletDiscovery('solana', { maxHeliusAudits: 12 }));
+      if (hasHelius) await step('wallets sol', () => runWalletDiscovery('solana', { maxHeliusAudits: 3 }));
       await step('wallets bsc', () => runWalletDiscovery('bsc'));
       await step('telegram milestones', () => dispatchTelegramAlerts({}));
       const pub = await step('publish', () => publishSnapshot(startFingerprint));
