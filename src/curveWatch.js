@@ -68,6 +68,61 @@ for (const col of ['signal_buys5m INTEGER', 'signal_sells5m INTEGER', 'signal_vo
 }
 const SCORE_VERSION = 2; // 1 = until 2026-12-10 (top-10 penalty, socials weight); 2 = top-10 bonus, no socials
 
+/*
+ * Every real pump.fun migration (PumpPortal "migrate" event), called by us or not, tracked for 24h.
+ * Purpose: learn what separates runners from duds at/just after migration. The base for X is the fixed
+ * curve-completion MCap (vSol 115 SOL), so every token is measured from the same point.
+ * curve_feed_hourly: how much of pump.fun the feed actually sees (share of migrations whose launch we caught)
+ * and how long the socket was down (incl. runner restarts).
+ */
+db.exec(`
+  CREATE TABLE IF NOT EXISTS curve_migrations (
+    mint TEXT PRIMARY KEY, symbol TEXT, name TEXT, migrated_at INTEGER, source TEXT, in_feed INTEGER,
+    created_at INTEGER, ttm_min REAL, dev_buy_sol REAL, curve_called INTEGER, curve_top10 REAL, curve_buys1h INTEGER, curve_sells1h INTEGER, curve_vol1h REAL,
+    pair_address TEXT, dex_id TEXT, base_mcap REAL,
+    m_checked_at INTEGER, m_mcap REAL, m_liq REAL, m_buys5m INTEGER, m_sells5m INTEGER, m_buys1h INTEGER, m_sells1h INTEGER, m_vol1h REAL, m_socials INTEGER,
+    m_top10 REAL, m_max_holder REAL, m_holders_checked INTEGER DEFAULT 0,
+    mcap_30m REAL, buys1h_30m INTEGER, sells1h_30m INTEGER, vol1h_30m REAL,
+    peak_1h REAL, peak_6h REAL, peak_24h REAL, peak_at INTEGER, min_mcap REAL, cur_mcap REAL, last_checked INTEGER, done INTEGER DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_curve_mig_at ON curve_migrations(migrated_at);
+  CREATE TABLE IF NOT EXISTS curve_feed_hourly (
+    hour INTEGER PRIMARY KEY, creates INTEGER DEFAULT 0, migrations INTEGER DEFAULT 0, migrations_in_feed INTEGER DEFAULT 0,
+    down_sec INTEGER DEFAULT 0, reconnects INTEGER DEFAULT 0, last_msg_at INTEGER
+  );
+`);
+const MIG_MCAP_SOL = (30 + REAL_SOL_TO_COMPLETE) ** 2 / K_CURVE; // curve-completion MCap in SOL (~411)
+
+// Feed counters are kept in memory and flushed once a minute (creates arrive several per second)
+const feedAcc = { creates: 0, migrations: 0, inFeed: 0, downMs: 0, reconnects: 0 };
+let disconnectedAt = 0;
+let firstOpen = true;
+function hourOf(ts) { return Math.floor(ts / 3600_000) * 3600_000; }
+function flushFeedCounters() {
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO curve_feed_hourly (hour, creates, migrations, migrations_in_feed, down_sec, reconnects, last_msg_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(hour) DO UPDATE SET creates = creates + excluded.creates, migrations = migrations + excluded.migrations,
+      migrations_in_feed = migrations_in_feed + excluded.migrations_in_feed, down_sec = down_sec + excluded.down_sec,
+      reconnects = reconnects + excluded.reconnects, last_msg_at = MAX(COALESCE(last_msg_at, 0), excluded.last_msg_at)
+  `).run(hourOf(now), feedAcc.creates, feedAcc.migrations, feedAcc.inFeed, Math.round(feedAcc.downMs / 1000), feedAcc.reconnects, wsState.lastMsgAt || 0);
+  Object.assign(feedAcc, { creates: 0, migrations: 0, inFeed: 0, downMs: 0, reconnects: 0 });
+}
+
+function recordMigration(mint, now, source, pair) {
+  if (db.prepare('SELECT 1 FROM curve_migrations WHERE mint = ?').get(mint)) return false;
+  const c = db.prepare('SELECT * FROM curve_tokens WHERE mint = ?').get(mint);
+  db.prepare(`
+    INSERT OR IGNORE INTO curve_migrations (mint, symbol, name, migrated_at, source, in_feed, created_at, ttm_min, dev_buy_sol, curve_called,
+      curve_top10, curve_buys1h, curve_sells1h, curve_vol1h)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(mint, c?.symbol || pair?.baseToken?.symbol || '', c?.name || pair?.baseToken?.name || '', now, source, c ? 1 : 0,
+    c?.created_at ?? null, c ? (now - c.created_at) / 60000 : null, c?.dev_buy_sol ?? null, c?.signal_at ? 1 : 0,
+    c?.top10_pct ?? null, c?.buys1h ?? null, c?.sells1h ?? null, c?.vol1h ?? null);
+  return Boolean(c);
+}
+
 const wsState = { connected: false, lastMsgAt: 0, connectedAt: 0, reconnects: 0, creates: [], migrations: [] };
 let ws = null;
 let pollTimer = null;
@@ -89,9 +144,21 @@ function connectWs() {
     return;
   }
   ws.onopen = () => {
+    const now = Date.now();
+    if (firstOpen) {
+      // Gap since the previous process last heard the socket (runner restart / PC sleep), capped at 6h
+      firstOpen = false;
+      try {
+        const last = db.prepare('SELECT MAX(last_msg_at) AS t FROM curve_feed_hourly').get()?.t || 0;
+        if (last > 0 && now - last < 6 * 3600_000) feedAcc.downMs += now - last;
+      } catch {}
+    } else if (disconnectedAt) {
+      feedAcc.downMs += now - disconnectedAt;
+    }
+    disconnectedAt = 0;
     wsState.connected = true;
-    wsState.connectedAt = Date.now();
-    wsState.lastMsgAt = Date.now();
+    wsState.connectedAt = now;
+    wsState.lastMsgAt = now;
     ws.send(JSON.stringify({ method: 'subscribeNewToken' }));
     ws.send(JSON.stringify({ method: 'subscribeMigration' }));
   };
@@ -103,6 +170,7 @@ function connectWs() {
     if (m.txType === 'create' && m.mint) {
       if (m.pool && m.pool !== 'pump') return;
       pushRecent(wsState.creates, Date.now());
+      feedAcc.creates++;
       db.prepare(`
         INSERT OR IGNORE INTO curve_tokens (mint, symbol, name, creator, bonding_curve, dev_buy_sol, uri, created_at, progress, max_progress, stage)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'new')
@@ -111,11 +179,20 @@ function connectWs() {
     } else if (m.txType === 'migrate' && m.mint) {
       pushRecent(wsState.migrations, Date.now());
       db.prepare('UPDATE curve_tokens SET migrated_at = COALESCE(migrated_at, ?) WHERE mint = ?').run(Date.now(), m.mint);
+      try {
+        const known = db.prepare('SELECT 1 FROM curve_migrations WHERE mint = ?').get(m.mint);
+        if (!known) {
+          feedAcc.migrations++;
+          if (recordMigration(m.mint, Date.now(), 'ws', null)) feedAcc.inFeed++;
+        }
+      } catch {}
     }
   };
   ws.onclose = () => {
+    if (wsState.connected) disconnectedAt = wsState.lastMsgAt || Date.now(); // silent stretch before a watchdog close counts too
     wsState.connected = false;
     wsState.reconnects++;
+    feedAcc.reconnects++;
     if (!stopped) setTimeout(connectWs, 10_000);
   };
   ws.onerror = () => { try { ws.close(); } catch {} };
@@ -290,6 +367,8 @@ async function pollCurve() {
         db.prepare('UPDATE curve_tokens SET migrated_at = ? WHERE mint = ?').run(now, r.mint);
         t.migrated_at = now;
       }
+      // WS missed the migrate event → still track it (not counted in feed coverage)
+      if (migrated && pair.dexId === 'pumpswap') { try { recordMigration(r.mint, Number(t.migrated_at || now), 'poll', pair); } catch {} }
 
       let stage = r.signal_at ? 'called' : 'watch';
       let reject = '';
@@ -360,6 +439,135 @@ async function pollCurve() {
   } finally {
     pollBusy = false;
   }
+}
+
+const INCINERATOR = '1nc1nerator11111111111111111111111111111111';
+const WSOL = 'So11111111111111111111111111111111111111112';
+/** Holder concentration right after migration (excluding the PumpSwap pool and burned tokens), cheap RPC through the Helius gate. */
+async function checkMigrationHolders(mint, poolAddress, apiKey) {
+  if (!heliusGate.heliusAvailable('rpc', 'bulk')) return null;
+  let largest, info;
+  try { largest = await heliusGate.heliusRpc(apiKey, 'getTokenLargestAccounts', [mint], 'bulk'); } catch { return null; }
+  const accs = largest?.result?.value || [];
+  if (!accs.length) return null;
+  try { info = await heliusGate.heliusRpc(apiKey, 'getMultipleAccounts', [accs.map((a) => a.address), { encoding: 'jsonParsed' }], 'bulk'); } catch { return null; }
+  const infos = info?.result?.value || [];
+  const holders = [];
+  let burned = 0;
+  for (let i = 0; i < accs.length; i++) {
+    const owner = infos[i]?.data?.parsed?.info?.owner || '';
+    if (owner === INCINERATOR) { burned += Number(accs[i].uiAmount || 0); continue; }
+    if (!owner || owner === poolAddress) continue;
+    holders.push(Number(accs[i].uiAmount || 0));
+  }
+  const circulating = Math.max(1, SUPPLY - burned);
+  for (let i = 0; i < holders.length; i++) holders[i] = (holders[i] / circulating) * 100;
+  if (!holders.length) return null;
+  return { top10: Number(holders.slice(0, 10).reduce((s, v) => s + v, 0).toFixed(1)), maxHolder: Number(Math.max(...holders).toFixed(1)) };
+}
+
+let migBusy = false;
+/** Poll tracked migrations: every 3 min in the first hour, 10 min until 6h, 30 min until 24h, then done. */
+async function pollMigrations() {
+  if (migBusy) return null;
+  migBusy = true;
+  const now = Date.now();
+  try {
+    db.prepare('DELETE FROM curve_migrations WHERE migrated_at < ?').run(now - 14 * 86400_000);
+    db.prepare('UPDATE curve_migrations SET done = 1 WHERE done = 0 AND migrated_at < ?').run(now - 24 * 3600_000);
+    const rows = db.prepare('SELECT * FROM curve_migrations WHERE done = 0 ORDER BY migrated_at DESC LIMIT 400').all();
+    const due = rows.filter((r) => {
+      const age = now - r.migrated_at;
+      if (age < 90_000) return false; // give Dexscreener a moment to list the PumpSwap pair
+      const every = age < 3600_000 ? 180_000 : age < 6 * 3600_000 ? 600_000 : 1800_000;
+      return now - Number(r.last_checked || 0) >= every;
+    });
+    if (!due.length) return { polled: 0 };
+    const dex = await getDexTokensBatch(due.map((r) => r.mint), 'solana');
+    const apiKey = getSettings().heliusApiKey;
+    // SOL/USD from SOL-quoted pairs only (priceNative is in the quote token)
+    const solPrices = [...dex.values()]
+      .filter((p) => p?.quoteToken?.address === WSOL && Number(p.priceNative) > 0)
+      .map((p) => Number(p.priceUsd) / Number(p.priceNative))
+      .sort((a, b) => a - b);
+    const batchSolUsd = solPrices.length ? solPrices[Math.floor(solPrices.length / 2)] : 0;
+    let polled = 0;
+    for (const r of due) {
+      const pair = dex.get(r.mint);
+      const age = now - r.migrated_at;
+      if (!pair) {
+        if (age > 2 * 3600_000 && !r.m_checked_at) db.prepare('UPDATE curve_migrations SET done = 1, last_checked = ? WHERE mint = ?').run(now, r.mint);
+        else db.prepare('UPDATE curve_migrations SET last_checked = ? WHERE mint = ?').run(now, r.mint);
+        continue;
+      }
+      polled++;
+      const mcap = Number(pair.marketCap || pair.fdv || 0);
+      const solUsd = batchSolUsd;
+      const u = { last_checked: now, cur_mcap: mcap };
+      if (!r.symbol && pair.baseToken?.symbol) { u.symbol = String(pair.baseToken.symbol).slice(0, 32); u.name = String(pair.baseToken.name || '').slice(0, 64); }
+      if (!r.m_checked_at) {
+        Object.assign(u, {
+          m_checked_at: now, m_mcap: mcap, m_liq: Number(pair.liquidity?.usd || 0),
+          m_buys5m: Number(pair.txns?.m5?.buys || 0), m_sells5m: Number(pair.txns?.m5?.sells || 0),
+          m_buys1h: Number(pair.txns?.h1?.buys || 0), m_sells1h: Number(pair.txns?.h1?.sells || 0), m_vol1h: Number(pair.volume?.h1 || 0),
+          m_socials: (pair.info?.socials || []).length + (pair.info?.websites || []).length,
+          pair_address: pair.pairAddress || '', dex_id: pair.dexId || ''
+        });
+      }
+      if (!(Number(r.base_mcap) > 0) && solUsd > 0) u.base_mcap = MIG_MCAP_SOL * solUsd;
+      if (!r.m_holders_checked && apiKey && age >= 180_000) {
+        const h = await checkMigrationHolders(r.mint, pair.pairAddress || r.pair_address, apiKey);
+        if (h) Object.assign(u, { m_top10: h.top10, m_max_holder: h.maxHolder, m_holders_checked: 1 });
+      }
+      if (r.mcap_30m == null && age >= 30 * 60_000) {
+        Object.assign(u, { mcap_30m: mcap, buys1h_30m: Number(pair.txns?.h1?.buys || 0), sells1h_30m: Number(pair.txns?.h1?.sells || 0), vol1h_30m: Number(pair.volume?.h1 || 0) });
+      }
+      const prevPeak = Math.max(Number(r.peak_1h || 0), Number(r.peak_6h || 0), Number(r.peak_24h || 0));
+      if (age <= 3600_000) u.peak_1h = Math.max(Number(r.peak_1h || 0), mcap);
+      if (age <= 6 * 3600_000) u.peak_6h = Math.max(Number(r.peak_6h || 0), Number(u.peak_1h || 0), mcap);
+      u.peak_24h = Math.max(Number(r.peak_24h || 0), Number(u.peak_6h || 0), mcap);
+      if (mcap > prevPeak) u.peak_at = now;
+      u.min_mcap = Number(r.min_mcap || 0) > 0 ? Math.min(Number(r.min_mcap), mcap || Infinity) : mcap;
+      const keys = Object.keys(u);
+      db.prepare(`UPDATE curve_migrations SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE mint = ?`).run(...keys.map((k) => u[k]), r.mint);
+    }
+    return { polled };
+  } finally {
+    migBusy = false;
+  }
+}
+
+function getMigrationSnapshot(now) {
+  const feedRows = db.prepare('SELECT * FROM curve_feed_hourly WHERE hour >= ?').all(hourOf(now) - 23 * 3600_000);
+  const sum = (k) => feedRows.reduce((s, r) => s + Number(r[k] || 0), 0);
+  const migs24 = sum('migrations');
+  const coverage = {
+    hours: feedRows.length, creates: sum('creates'), migrations: migs24, migrationsInFeed: sum('migrations_in_feed'),
+    coveragePct: migs24 ? Math.round((sum('migrations_in_feed') / migs24) * 100) : null,
+    downMin: Math.round(sum('down_sec') / 60), reconnects: sum('reconnects')
+  };
+  const x = (r) => (Number(r.base_mcap) > 0 ? Number(r.peak_24h || 0) / Number(r.base_mcap) : null);
+  const matured = db.prepare('SELECT * FROM curve_migrations WHERE m_checked_at IS NOT NULL AND migrated_at <= ? AND migrated_at >= ?')
+    .all(now - 6 * 3600_000, now - 14 * 86400_000);
+  const n = matured.length;
+  const pct = (f) => (n ? Math.round((matured.filter(f).length / n) * 100) : 0);
+  const recent = db.prepare('SELECT * FROM curve_migrations WHERE migrated_at >= ? ORDER BY COALESCE(peak_24h, 0) DESC LIMIT 40').all(now - 24 * 3600_000);
+  return {
+    coverage,
+    stats: {
+      last24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ?').get(now - 24 * 3600_000).c,
+      matured: n,
+      pct2x: pct((r) => x(r) >= 2), pct5x: pct((r) => x(r) >= 5), pct10x: pct((r) => x(r) >= 10),
+      pct500k: pct((r) => Number(r.peak_24h || 0) >= 500_000),
+      pctInFeed: pct((r) => r.in_feed === 1)
+    },
+    list: recent.map((r) => ({
+      mint: r.mint, symbol: r.symbol, name: r.name, migratedAt: r.migrated_at, inFeed: r.in_feed === 1, called: r.curve_called === 1,
+      ttmMin: r.ttm_min != null ? Math.round(r.ttm_min) : null, devBuySol: r.dev_buy_sol, baseMcap: r.base_mcap,
+      buys1h: r.m_buys1h, sells1h: r.m_sells1h, liq: r.m_liq, top10: r.m_top10, maxHolder: r.m_max_holder,
+      peakMcap: r.peak_24h, maxX: x(r) != null ? Number(x(r).toFixed(2)) : null, curMcap: r.cur_mcap
+    }))
+  };
 }
 
 function parseSocials(s) {
@@ -434,7 +642,8 @@ function getCurveSnapshot() {
       bestX: xs.length ? xs[xs.length - 1] : 0
     },
     live,
-    calls: calls.slice(0, 80)
+    calls: calls.slice(0, 80),
+    migrations: getMigrationSnapshot(now)
   };
 }
 
@@ -444,7 +653,10 @@ function startCurveWatch() {
   connectWs();
   pollTimer = setInterval(() => {
     watchdog();
-    pollCurve().catch((e) => addLog('curve', `poll: ${e?.message || e}`, 'error'));
+    try { flushFeedCounters(); } catch {}
+    pollCurve()
+      .then(() => pollMigrations())
+      .catch((e) => addLog('curve', `poll: ${e?.message || e}`, 'error'));
   }, 60_000);
 }
 
@@ -455,4 +667,4 @@ function stopCurveWatch() {
   try { ws?.close(); } catch {}
 }
 
-module.exports = { startCurveWatch, stopCurveWatch, pollCurve, getCurveSnapshot, curveProgressFromMcapSol, CURVE_PARAMS: P };
+module.exports = { startCurveWatch, stopCurveWatch, pollCurve, pollMigrations, flushFeedCounters, recordMigration, getCurveSnapshot, curveProgressFromMcapSol, CURVE_PARAMS: P };
