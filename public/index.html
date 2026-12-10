@@ -3774,7 +3774,9 @@ function renderCurve() {
   const mg = cv.migrations || null;
   const cov = mg?.coverage || {};
   const covTxt = cov.coveragePct != null ? ` • видим запусков: ${cov.coveragePct}% (${cov.migrationsInFeed}/${cov.migrations} миграций за ${cov.hours}ч) • простой потока: ${cov.downMin || 0} мин` : '';
-  feedEl.innerHTML = `${f.connected && !stale ? '🟢 поток pump.fun' : '🔴 поток не обновляется'} • новых за час: ${f.createsLastHour || 0} • миграций: ${f.migrationsLastHour || 0} • на трекинге: ${f.trackedNow || 0}${covTxt} • ${fmtTimeHHMM(cv.updatedAt)}`;
+  const chainOn = (f.chainFeeds || []).length;
+  const srcTxt = f.chainFeeds ? ` • on-chain: ${chainOn ? f.chainFeeds.join('+') : '—'}${f.heliusFallbackOn ? ' (резерв Helius)' : ''}` : '';
+  feedEl.innerHTML = `${(f.connected || chainOn) && !stale ? '🟢 поток pump.fun' : '🔴 поток не обновляется'}${srcTxt} • новых за час: ${f.createsLastHour || 0} • миграций: ${f.migrationsLastHour || 0} • на трекинге: ${f.trackedNow || 0}${covTxt} • ${fmtTimeHHMM(cv.updatedAt)}`;
   renderCurveMigrations(mg);
   const kpis = [
     ['Сигналов', st.total || 0], ['С итогом (≥2ч)', st.matured || 0], ['Мигрировали', (st.pctMigrated || 0) + '%'],
@@ -3786,7 +3788,7 @@ function renderCurve() {
   ).join('') + '</div>';
   const p = cv.params || {};
   paramsEl.innerHTML = `
-    <div>• <b>Источник:</b> все новые токены pump.fun (PumpPortal), цифры кривой — Dexscreener раз в минуту, держатели — Helius.</div>
+    <div>• <b>Источник:</b> все запуски pump.fun прямо из блокчейна (логи программы через два бесплатных RPC, Helius — только резерв) + PumpPortal для миграций. Цифры кривой — Dexscreener: новые токены проверяются на 2/5/9/14/20/25-й минуте, а ожившие (кривая ≥8%) — каждую минуту. Держатели — Helius. Для каждого запуска сохраняются снимки активности на 5-й и 15-й минуте — для поиска закономерностей.</div>
     <div>• <b>Кривая заполнена:</b> ${p.progressMin}–${p.progressMax}% (миграция на 100%), возраст токена ≤ ${p.maxAgeMin} мин.</div>
     <div>• <b>Активность:</b> покупок за 5м ≥ ${p.minBuys5m}, покупки ≥ продажи × ${p.minBuySellRatio}, объём 5м ≥ $${p.minVol5mUsd}, за 1ч ≥ ${p.minBuys1h} покупок, цена за 5м не ниже ${p.minChg5m}%.</div>
     <div>• <b>Держатели</b> (без самой кривой): топ-10 ≤ ${p.maxTop10Pct}%, один кошелёк ≤ ${p.maxSingleHolderPct}%, дев ≤ ${p.maxDevPct}%.</div>

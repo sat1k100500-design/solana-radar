@@ -91,4 +91,9 @@ function getHeliusStatus() {
   };
 }
 
-module.exports = { heliusEnhanced, heliusRpc, heliusAvailable, getHeliusStatus, HeliusUnavailable };
+/** Book credits spent outside request() (websocket streaming is metered by data volume). */
+function chargeHelius(credits) {
+  if (credits > 0) addUsed(Math.round(credits));
+}
+
+module.exports = { heliusEnhanced, heliusRpc, heliusAvailable, getHeliusStatus, chargeHelius, HeliusUnavailable };
