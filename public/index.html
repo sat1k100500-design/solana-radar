@@ -1372,6 +1372,16 @@
       <details style="margin-top:6px"><summary class="text-muted" style="cursor:pointer;font-size:12px">Параметры фильтра</summary><div id="curve-params" style="font-size:12px;line-height:1.6;padding-top:6px"></div></details>
     </div>
     <div class="panel">
+      <div class="panel-header"><div class="panel-title">🏆 Топ-10 наших находок</div></div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Лучшие сигналы кривой за всё время трекинга: X от капы в момент сигнала до пика (минутные замеры).</div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>#</th><th>Токен</th><th>Сигнал</th><th>Вход</th><th>Пик → X</th><th>Сейчас</th></tr></thead>
+          <tbody id="curve-top"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel">
       <div class="panel-header"><div class="panel-title">Сигналы и результат</div></div>
       <div class="tbl-wrap">
         <table>
@@ -1386,17 +1396,6 @@
         <table>
           <thead><tr><th>Токен</th><th>Кривая</th><th>MCap</th><th>Возраст</th><th>Пок./прод. 5м</th><th>Vol 5м</th><th>Держатели</th><th>Статус</th></tr></thead>
           <tbody id="curve-live"></tbody>
-        </table>
-      </div>
-    </div>
-    <div class="panel">
-      <div class="panel-header"><div class="panel-title">Все миграции pump.fun (24ч, наш сигнал или нет)</div></div>
-      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Каждая миграция трекается 24ч, X считается от MCap завершения кривой (~411 SOL) — одна база для всех. Цель — понять, чем раннеры отличаются от пустышек в момент миграции. «Пропущен» = мы не видели запуск этого токена в потоке. Подставные пулы (старый токен, один кошелёк держит &gt;50%, нарисованная капа при ликвидности &lt;3% от неё) отсеиваются и в статистику не идут.</div>
-      <div id="curve-mig-stats"></div>
-      <div class="tbl-wrap">
-        <table>
-          <thead><tr><th>Токен</th><th>Миграция</th><th>Кривая</th><th>Пок./прод. 1ч</th><th>Держатели</th><th>Пик 24ч → X</th><th>Сейчас</th></tr></thead>
-          <tbody id="curve-mig"></tbody>
         </table>
       </div>
     </div>
@@ -3713,41 +3712,22 @@ function curveBar(p) {
   const v = Math.max(0, Math.min(100, Number(p || 0)));
   return `<div style="display:flex;align-items:center;gap:6px"><div style="width:70px;height:6px;border-radius:3px;background:var(--seg-bg);overflow:hidden"><div style="width:${v}%;height:100%;background:${v >= 80 ? 'var(--success)' : 'var(--primary)'}"></div></div><span class="mono" style="font-size:11px">${v.toFixed(0)}%</span></div>`;
 }
-function renderCurveMigrations(mg) {
-  const statsEl = document.getElementById('curve-mig-stats');
-  const listEl = document.getElementById('curve-mig');
-  if (!statsEl || !listEl) return;
-  if (!mg) {
-    statsEl.innerHTML = '';
-    listEl.innerHTML = '<tr><td colspan="7" class="text-muted" style="text-align:center;padding:18px">Данные появятся после следующей публикации с ПК-раннера.</td></tr>';
-    return;
-  }
-  const st = mg.stats || {};
-  const kpis = [
-    ['Миграций 24ч', st.last24h || 0], ['С итогом (≥6ч)', st.matured || 0], ['2x+', (st.pct2x || 0) + '%'], ['5x+', (st.pct5x || 0) + '%'],
-    ['10x+', (st.pct10x || 0) + '%'], ['Пик ≥$500K', (st.pct500k || 0) + '%'],
-    ['Запуск видели', mg.coverage?.coveragePct != null ? mg.coverage.coveragePct + '%' : '—'], ['Отсеяно фейков 24ч', st.excluded24h || 0]
-  ];
-  statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;padding:2px 0 6px">' + kpis.map(([k, v]) =>
-    `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:16px">${v}</div></div>`
-  ).join('') + '</div>';
-  const list = mg.list || [];
-  listEl.innerHTML = list.length ? list.map(m => {
-    const x = m.maxX != null ? Number(m.maxX) : null;
-    const curve = m.inFeed
-      ? `${m.ttmMin != null ? m.ttmMin + ' мин' : '—'}<div class="text-muted" style="font-size:10px">дев ${Number(m.devBuySol || 0).toFixed(1)} SOL${m.called ? ' • наш сигнал' : ''}</div>`
-      : '<span class="text-muted" style="font-size:11px">пропущен</span>';
-    const holders = m.top10 != null ? `топ-10 ${Number(m.top10).toFixed(0)}%<div class="text-muted" style="font-size:10px">макс ${Number(m.maxHolder || 0).toFixed(1)}%</div>` : '<span class="text-muted">—</span>';
+function renderCurveTop(cv) {
+  const el = document.getElementById('curve-top');
+  if (!el) return;
+  const top = cv?.topCalls || [...(cv?.calls || [])].sort((x, y) => Number(y.maxX || 0) - Number(x.maxX || 0)).slice(0, 10);
+  const day = (ts) => { const d = new Date(Number(ts)); return d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString('ru', { day: '2-digit', month: '2-digit' }) + ' '; };
+  el.innerHTML = top.length ? top.map((c, i) => {
+    const x = Number(c.maxX || 1);
     return `<tr>
-      <td>${curveTokenCell(m)}</td>
-      <td class="mono" style="font-size:11px">${fmtTimeHHMM(m.migratedAt)}<div class="text-muted">ликв. ${fmtUsd(m.liq)}</div></td>
-      <td class="mono" style="font-size:11px">${curve}</td>
-      <td class="mono">${m.buys1h ?? '—'}/${m.sells1h ?? '—'}</td>
-      <td class="mono" style="font-size:11px">${holders}</td>
-      <td class="mono">${fmtUsd(m.peakMcap)} ${x != null ? `<span style="font-weight:700;color:${x >= 2 ? 'var(--success)' : 'var(--fg-muted)'}">${x.toFixed(2)}x</span>` : ''}</td>
-      <td class="mono">${fmtUsd(m.curMcap)}</td>
+      <td class="mono" style="font-weight:700">${i + 1}</td>
+      <td>${curveTokenCell(c)}</td>
+      <td class="mono" style="font-size:11px">${day(c.signalAt)}${fmtTimeHHMM(c.signalAt)}<div class="text-muted">score ${c.score ?? '—'}</div></td>
+      <td class="mono">${fmtUsd(c.entryMcap)}<div class="text-muted" style="font-size:10px">кривая ${Number(c.entryProgress || 0).toFixed(0)}%</div></td>
+      <td class="mono">${fmtUsd(c.peakMcap)} <span style="font-weight:700;color:${x >= 2 ? 'var(--success)' : 'var(--fg-muted)'}">${x.toFixed(2)}x</span></td>
+      <td class="mono">${fmtUsd(c.curMcap)}<div class="text-muted" style="font-size:10px">${c.migratedAt ? 'мигрировал' : 'на кривой'}</div></td>
     </tr>`;
-  }).join('') : '<tr><td colspan="7" class="text-muted" style="text-align:center;padding:18px">Миграций пока нет — первые появятся в течение часа.</td></tr>';
+  }).join('') : '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:18px">Сигналов пока нет.</td></tr>';
 }
 function renderCurve() {
   const cv = STATE?.curve;
@@ -3777,7 +3757,7 @@ function renderCurve() {
   const chainOn = (f.chainFeeds || []).length;
   const srcTxt = f.chainFeeds ? ` • on-chain: ${chainOn ? f.chainFeeds.join('+') : '—'}${f.heliusFallbackOn ? ' (резерв Helius)' : ''}` : '';
   feedEl.innerHTML = `${(f.connected || chainOn) && !stale ? '🟢 поток pump.fun' : '🔴 поток не обновляется'}${srcTxt} • новых за час: ${f.createsLastHour || 0} • миграций: ${f.migrationsLastHour || 0} • на трекинге: ${f.trackedNow || 0}${covTxt} • ${fmtTimeHHMM(cv.updatedAt)}`;
-  renderCurveMigrations(mg);
+  renderCurveTop(cv);
   const kpis = [
     ['Сигналов', st.total || 0], ['С итогом (≥2ч)', st.matured || 0], ['Мигрировали', (st.pctMigrated || 0) + '%'],
     ['2x+', (st.pct2x || 0) + '%'], ['5x+', (st.pct5x || 0) + '%'], ['10x+', (st.pct10x || 0) + '%'],

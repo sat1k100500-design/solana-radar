@@ -735,6 +735,7 @@ function getCurveSnapshot() {
     },
     live,
     calls: calls.slice(0, 80),
+    topCalls: [...calls].sort((a, b) => b.maxX - a.maxX).slice(0, 10),
     migrations: getMigrationSnapshot(now)
   };
 }
