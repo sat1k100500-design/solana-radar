@@ -61,6 +61,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_curve_created ON curve_tokens(created_at);
   CREATE INDEX IF NOT EXISTS idx_curve_signal ON curve_tokens(signal_at);
 `);
+// Activity at the moment of the call (the live columns are overwritten by later polls)
+for (const col of ['signal_buys5m INTEGER', 'signal_sells5m INTEGER', 'signal_vol5m REAL', 'signal_buys1h INTEGER',
+  'signal_sells1h INTEGER', 'signal_chg5m REAL', 'signal_age_min REAL', 'score_version INTEGER']) {
+  try { db.exec(`ALTER TABLE curve_tokens ADD COLUMN ${col}`); } catch { /* exists */ }
+}
+const SCORE_VERSION = 2; // 1 = until 2026-12-10 (top-10 penalty, socials weight); 2 = top-10 bonus, no socials
 
 const wsState = { connected: false, lastMsgAt: 0, connectedAt: 0, reconnects: 0, creates: [], migrations: [] };
 let ws = null;
@@ -201,13 +207,14 @@ function scoreToken(r) {
   if (ratio >= 1.5) score += 8;
   if (r.vol5m >= 5000) score += 7;
   score += Math.min(24, 12 * Number(r.smart_holders || 0));
-  let soc = {};
-  try { soc = JSON.parse(r.socials || '{}'); } catch {}
-  if (soc.twitter) score += 5;
-  if (soc.telegram) score += 3;
-  if (soc.website) score += 2;
-  if (!soc.twitter && !soc.telegram && !soc.website && Number(r.socials_checked) === 1) score -= 10;
-  if (Number(r.top10_pct || 0) > 20) score -= 8;
+  // 2026-12-10, 121 matured calls: top-10 >=22% → 31% reached 2x, <15% → 3% (holders with size are what
+  // drags a token to migration; the hard caps maxTop10Pct/maxSingleHolderPct still cut single-wallet bundles).
+  // Socials predicted nothing (2+ links 15% vs 1 link 19%) → no weight. Dev buy >=20 SOL = a launch farm (6%).
+  const top10 = Number(r.top10_pct || 0);
+  if (top10 >= 22) score += 10;
+  else if (top10 >= 15) score += 3;
+  else if (top10 > 0) score -= 8;
+  if (Number(r.dev_buy_sol || 0) >= 20) score -= 8;
   if (Number(r.dev_pct || 0) > 3) score -= 6;
   return Math.max(0, Math.min(100, Math.round(score)));
 }
@@ -330,8 +337,11 @@ async function pollCurve() {
       if (stage === 'finalist' && t.score < P.minScore) { stage = 'watch'; reject = `score ${t.score} < ${P.minScore}`; }
 
       if (stage === 'finalist' && !r.signal_at) {
-        db.prepare('UPDATE curve_tokens SET signal_at = ?, signal_mcap = ?, signal_progress = ?, signal_score = ? WHERE mint = ?')
-          .run(now, mcap, t.progress, t.score, r.mint);
+        db.prepare(`UPDATE curve_tokens SET signal_at = ?, signal_mcap = ?, signal_progress = ?, signal_score = ?,
+          signal_buys5m = ?, signal_sells5m = ?, signal_vol5m = ?, signal_buys1h = ?, signal_sells1h = ?, signal_chg5m = ?,
+          signal_age_min = ?, score_version = ? WHERE mint = ?`)
+          .run(now, mcap, t.progress, t.score, t.buys5m, t.sells5m, t.vol5m, t.buys1h, t.sells1h, t.chg5m,
+            (now - r.created_at) / 60000, SCORE_VERSION, r.mint);
         t.signal_at = now;
         t.signal_mcap = mcap;
         stage = 'called';
