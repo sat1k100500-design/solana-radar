@@ -1391,7 +1391,7 @@
     </div>
     <div class="panel">
       <div class="panel-header"><div class="panel-title">Все миграции pump.fun (24ч, наш сигнал или нет)</div></div>
-      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Каждая миграция трекается 24ч, X считается от MCap завершения кривой (~411 SOL) — одна база для всех. Цель — понять, чем раннеры отличаются от пустышек в момент миграции. «Пропущен» = мы не видели запуск этого токена в потоке.</div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Каждая миграция трекается 24ч, X считается от MCap завершения кривой (~411 SOL) — одна база для всех. Цель — понять, чем раннеры отличаются от пустышек в момент миграции. «Пропущен» = мы не видели запуск этого токена в потоке. Подставные пулы (старый токен, один кошелёк держит &gt;50%, нарисованная капа при ликвидности &lt;3% от неё) отсеиваются и в статистику не идут.</div>
       <div id="curve-mig-stats"></div>
       <div class="tbl-wrap">
         <table>
@@ -3725,7 +3725,8 @@ function renderCurveMigrations(mg) {
   const st = mg.stats || {};
   const kpis = [
     ['Миграций 24ч', st.last24h || 0], ['С итогом (≥6ч)', st.matured || 0], ['2x+', (st.pct2x || 0) + '%'], ['5x+', (st.pct5x || 0) + '%'],
-    ['10x+', (st.pct10x || 0) + '%'], ['Пик ≥$500K', (st.pct500k || 0) + '%'], ['Запуск видели', (st.pctInFeed || 0) + '%']
+    ['10x+', (st.pct10x || 0) + '%'], ['Пик ≥$500K', (st.pct500k || 0) + '%'],
+    ['Запуск видели', mg.coverage?.coveragePct != null ? mg.coverage.coveragePct + '%' : '—'], ['Отсеяно фейков 24ч', st.excluded24h || 0]
   ];
   statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;padding:2px 0 6px">' + kpis.map(([k, v]) =>
     `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:16px">${v}</div></div>`

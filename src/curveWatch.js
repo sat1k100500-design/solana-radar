@@ -91,6 +91,39 @@ db.exec(`
     down_sec INTEGER DEFAULT 0, reconnects INTEGER DEFAULT 0, last_msg_at INTEGER
   );
 `);
+for (const col of ['pair_created_at INTEGER', 'invalid TEXT']) {
+  try { db.exec(`ALTER TABLE curve_migrations ADD COLUMN ${col}`); } catch { /* exists */ }
+}
+
+/**
+ * PumpPortal's "migrate" stream also fires for hand-made PumpSwap pools (old tokens, one-wallet supply, fake MCap).
+ * Those are not pump.fun graduations: keep them out of the study. Returns a reason or ''.
+ */
+function migrationInvalidReason(r, pair, maxHolder) {
+  if (pair.dexId === 'pumpfun') {
+    // Dexscreener can lag a few minutes behind a real graduation; only give up if the curve pair is still the main one
+    return Date.now() - Number(r.migrated_at) > 20 * 60_000 ? 'не мигрировал — пул так и не появился' : '';
+  }
+  if (pair.dexId !== 'pumpswap') return `не PumpSwap (${pair.dexId || '?'})`;
+  const created = Number(pair.pairCreatedAt || 0);
+  if (created > 0 && Math.abs(created - Number(r.migrated_at)) > 30 * 60_000) return 'старый пул — не свежая миграция';
+  const mcap = Number(pair.marketCap || pair.fdv || 0);
+  const liq = Number(pair.liquidity?.usd || 0);
+  if (!(liq > 0)) return 'нет ликвидности';
+  if (mcap > 0 && liq / mcap < 0.03) return `капа нарисована: ликвидность ${((liq / mcap) * 100).toFixed(1)}% от капы`;
+  if (Number(maxHolder) > 50) return `один кошелёк держит ${Number(maxHolder).toFixed(0)}%`;
+  // A graduation opens at the curve-completion MCap (~411 SOL); a pool that is already 6x+ above it within
+  // 15 min was seeded at a made-up price
+  const firstMcap = Number(r.m_mcap || mcap);
+  const firstAt = Number(r.m_checked_at || Date.now());
+  if (Number(r.base_mcap) > 0 && firstAt - Number(r.migrated_at) < 15 * 60_000 && firstMcap > Number(r.base_mcap) * 6) {
+    return `стартовал с нарисованной капы ($${Math.round(firstMcap / 1000)}K)`;
+  }
+  const b1h = Number(pair.txns?.h1?.buys || 0);
+  const s1h = Number(pair.txns?.h1?.sells || 0);
+  if (b1h >= 40 && s1h <= b1h * 0.03) return `продаж нет (${b1h}/${s1h}) — похоже на ханипот`;
+  return '';
+}
 const MIG_MCAP_SOL = (30 + REAL_SOL_TO_COMPLETE) ** 2 / K_CURVE; // curve-completion MCap in SOL (~411)
 
 // Feed counters are kept in memory and flushed once a minute (creates arrive several per second)
@@ -522,6 +555,9 @@ async function pollMigrations() {
       if (r.mcap_30m == null && age >= 30 * 60_000) {
         Object.assign(u, { mcap_30m: mcap, buys1h_30m: Number(pair.txns?.h1?.buys || 0), sells1h_30m: Number(pair.txns?.h1?.sells || 0), vol1h_30m: Number(pair.volume?.h1 || 0) });
       }
+      if (r.pair_created_at == null && pair.pairCreatedAt) u.pair_created_at = Number(pair.pairCreatedAt);
+      const invalid = migrationInvalidReason(r, pair, u.m_max_holder ?? r.m_max_holder);
+      if (invalid) { u.invalid = invalid; u.done = 1; }
       const prevPeak = Math.max(Number(r.peak_1h || 0), Number(r.peak_6h || 0), Number(r.peak_24h || 0));
       if (age <= 3600_000) u.peak_1h = Math.max(Number(r.peak_1h || 0), mcap);
       if (age <= 6 * 3600_000) u.peak_6h = Math.max(Number(r.peak_6h || 0), Number(u.peak_1h || 0), mcap);
@@ -541,21 +577,26 @@ function getMigrationSnapshot(now) {
   const feedRows = db.prepare('SELECT * FROM curve_feed_hourly WHERE hour >= ?').all(hourOf(now) - 23 * 3600_000);
   const sum = (k) => feedRows.reduce((s, r) => s + Number(r[k] || 0), 0);
   const migs24 = sum('migrations');
+  // Coverage over real graduations only (the hourly counter also counts hand-made pools)
+  const wsReal = db.prepare(`SELECT COUNT(*) AS n, SUM(in_feed) AS f FROM curve_migrations
+    WHERE source = 'ws' AND invalid IS NULL AND m_checked_at IS NOT NULL AND migrated_at >= ?`).get(now - 24 * 3600_000);
   const coverage = {
-    hours: feedRows.length, creates: sum('creates'), migrations: migs24, migrationsInFeed: sum('migrations_in_feed'),
-    coveragePct: migs24 ? Math.round((sum('migrations_in_feed') / migs24) * 100) : null,
+    hours: feedRows.length, creates: sum('creates'), migrations: Number(wsReal.n || 0), migrationsInFeed: Number(wsReal.f || 0),
+    coveragePct: wsReal.n ? Math.round((Number(wsReal.f || 0) / wsReal.n) * 100) : null,
+    rawMigrationEvents: migs24,
     downMin: Math.round(sum('down_sec') / 60), reconnects: sum('reconnects')
   };
   const x = (r) => (Number(r.base_mcap) > 0 ? Number(r.peak_24h || 0) / Number(r.base_mcap) : null);
-  const matured = db.prepare('SELECT * FROM curve_migrations WHERE m_checked_at IS NOT NULL AND migrated_at <= ? AND migrated_at >= ?')
+  const matured = db.prepare('SELECT * FROM curve_migrations WHERE m_checked_at IS NOT NULL AND invalid IS NULL AND migrated_at <= ? AND migrated_at >= ?')
     .all(now - 6 * 3600_000, now - 14 * 86400_000);
   const n = matured.length;
   const pct = (f) => (n ? Math.round((matured.filter(f).length / n) * 100) : 0);
-  const recent = db.prepare('SELECT * FROM curve_migrations WHERE migrated_at >= ? ORDER BY COALESCE(peak_24h, 0) DESC LIMIT 40').all(now - 24 * 3600_000);
+  const recent = db.prepare('SELECT * FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NULL AND m_checked_at IS NOT NULL ORDER BY COALESCE(peak_24h, 0) DESC LIMIT 40').all(now - 24 * 3600_000);
   return {
     coverage,
     stats: {
-      last24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ?').get(now - 24 * 3600_000).c,
+      last24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NULL').get(now - 24 * 3600_000).c,
+      excluded24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NOT NULL').get(now - 24 * 3600_000).c,
       matured: n,
       pct2x: pct((r) => x(r) >= 2), pct5x: pct((r) => x(r) >= 5), pct10x: pct((r) => x(r) >= 10),
       pct500k: pct((r) => Number(r.peak_24h || 0) >= 500_000),
