@@ -98,8 +98,15 @@ function publishSnapshot(startFingerprint) {
 
 async function main() {
   log(`start: fast=${FAST_SEC}s slow=${SLOW_MIN}min push=${!NO_PUSH} tg=${Boolean(process.env.TG_BOT_TOKEN)} helius=${Boolean(process.env.HELIUS_API_KEY)}`);
+  // Modules were required from the checkout as it was BEFORE this sync: if the sync changed src/, the
+  // process would keep running stale code that the later fingerprint check can't see → restart now.
+  const loadedFingerprint = codeFingerprint();
   try { git(['fetch', '-q', 'origin', 'main']); git(['reset', '-q', '--hard', 'origin/main']); } catch (e) { log('initial git sync failed:', e.message); }
   const startFingerprint = codeFingerprint();
+  if (loadedFingerprint && startFingerprint && loadedFingerprint !== startFingerprint) {
+    log('code changed during startup sync → restarting on the new code');
+    process.exit(EXIT_CODE_UPDATED);
+  }
 
   await step('hydrate', () => hydrateDbFromSnapshot());
   await step('purge', () => purgeDangerousJournalEntries());
