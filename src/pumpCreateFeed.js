@@ -78,6 +78,7 @@ function startPumpCreateFeed(opts) {
   const stats = { bySource: {}, lastPublicAt: Date.now(), heliusOpenSince: 0, heliusBytes: 0, heliusSessions: 0 };
   let stopped = false;
   let heliusBytesUnbooked = 0;
+  const lastAt = {}; // feed → last notification (or open) time
 
   function handle(source, raw) {
     let m;
@@ -85,6 +86,7 @@ function startPumpCreateFeed(opts) {
     const v = m?.params?.result?.value;
     if (!v || v.err || !v.signature) return;
     if (source !== 'helius') stats.lastPublicAt = Date.now();
+    lastAt[source] = Date.now();
     if (seen.has(v.signature)) return;
     seen.set(v.signature, Date.now());
     const ev = parseCreateLogs(v.logs);
@@ -98,6 +100,7 @@ function startPumpCreateFeed(opts) {
     let ws;
     try { ws = new WebSocket(url); } catch { setTimeout(() => open(name, url), 5_000); return; }
     feeds[name] = ws;
+    lastAt[name] = Date.now();
     ws.onopen = () => ws.send(JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'logsSubscribe',
       params: [{ mentions: [PUMP_MINT_AUTHORITY] }, { commitment: 'confirmed' }]
@@ -136,6 +139,14 @@ function startPumpCreateFeed(opts) {
     )) {
       stats.heliusOpenSince = 0;
       try { feeds.helius?.close(); } catch {}
+    }
+    // One public socket open but silent while the other still delivers (2026-12-11: PublicNode accepted the
+    // subscription and then sent nothing for 20+ min) → recycle just that one
+    for (const name of Object.keys(PUBLIC_FEEDS)) {
+      if (feeds[name] && now - (lastAt[name] || 0) > SILENCE_MS * 2 && now - stats.lastPublicAt < SILENCE_MS) {
+        lastAt[name] = now;
+        try { feeds[name].close(); } catch {}
+      }
     }
     // A public socket that stays open but went quiet → recycle it
     if (now - stats.lastPublicAt > SILENCE_MS * 2) {
