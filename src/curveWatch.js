@@ -65,8 +65,51 @@ db.exec(`
 // Activity at the moment of the call (the live columns are overwritten by later polls)
 for (const col of ['signal_buys5m INTEGER', 'signal_sells5m INTEGER', 'signal_vol5m REAL', 'signal_buys1h INTEGER',
   'signal_sells1h INTEGER', 'signal_chg5m REAL', 'signal_age_min REAL', 'score_version INTEGER',
-  'src TEXT', 'e5_json TEXT', 'e15_json TEXT']) {
+  'src TEXT', 'e5_json TEXT', 'e15_json TEXT', 'rv_base REAL', 'revived_at INTEGER']) {
   try { db.exec(`ALTER TABLE curve_tokens ADD COLUMN ${col}`); } catch { /* exists */ }
+}
+
+// Revival sweep: a token written off as dead can come back (2026-12-11: $Punch sat at 2% for 20 min, was marked
+// dead, then a CTO pushed it to migration in 32 min and +16x after it; 38 of 436 seen migrations were such revivals).
+// Every 2 min the bonding curves of dead tokens young enough to be called are read straight from chain (free
+// mainnet-beta RPC, 100 accounts per call, ~12 calls). Progress = share of the 793.1M real tokens sold; the first
+// reading is the baseline (it includes the dev buy), and +10 points over it un-deads the token for 30 min.
+const REVIVE_RPC = 'https://api.mainnet-beta.solana.com';
+const REVIVE_EVERY_MS = 120_000;
+const REVIVE_WINDOW_MS = 30 * 60_000;
+const REVIVE_GAIN = 10;
+const REVIVE_MIN_PROGRESS = 15;
+let reviveAt = 0;
+async function reviveSweep(now) {
+  const rows = db.prepare(`SELECT mint, symbol, bonding_curve, rv_base FROM curve_tokens
+    WHERE dead = 1 AND signal_at IS NULL AND migrated_at IS NULL AND bonding_curve IS NOT NULL AND created_at >= ?`)
+    .all(now - P.maxAgeMin * 60_000);
+  const setBase = db.prepare('UPDATE curve_tokens SET rv_base = ? WHERE mint = ?');
+  const revive = db.prepare('UPDATE curve_tokens SET dead = 0, rv_base = ?, revived_at = ? WHERE mint = ?');
+  let revived = 0;
+  for (let i = 0; i < rows.length; i += 100) {
+    const chunk = rows.slice(i, i + 100);
+    const res = await fetch(REVIVE_RPC, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts',
+        params: [chunk.map((r) => r.bonding_curve), { encoding: 'base64', dataSlice: { offset: 24, length: 25 }, commitment: 'confirmed' }] })
+    });
+    const vals = (await res.json())?.result?.value;
+    if (!Array.isArray(vals)) break;
+    vals.forEach((acc, k) => {
+      const r = chunk[k];
+      const b = acc?.data?.[0] ? Buffer.from(acc.data[0], 'base64') : null;
+      if (!b || b.length < 25 || b[24]) return; // closed, foreign layout or already complete (migration path handles it)
+      const prog = Math.max(0, (793.1e6 - Number(b.readBigUInt64LE(0)) / 1e6) / 793.1e6 * 100);
+      if (r.rv_base == null) { setBase.run(prog, r.mint); return; }
+      if (prog >= REVIVE_MIN_PROGRESS && prog - r.rv_base >= REVIVE_GAIN) {
+        revive.run(prog, now, r.mint);
+        revived++;
+        addLog('curve', `Ожил: $${r.symbol} — кривая ${r.rv_base.toFixed(0)}% → ${prog.toFixed(0)}%, снова на мониторинге`);
+      }
+    });
+  }
+  return revived;
 }
 // Price path of every call after the signal (peak/min alone don't say whether a stop or a take-profit came first;
 // needed to backtest exits honestly before any auto-buying). A point is written when MCap moved ≥0.5% or every 10 min.
@@ -371,6 +414,11 @@ async function pollCurve() {
     // Housekeeping: drop un-called tokens older than 24h
     db.prepare('DELETE FROM curve_tokens WHERE signal_at IS NULL AND created_at < ?').run(now - 72 * 3600_000);
     if (now - pathPrunedAt > 3600_000) { pathPrunedAt = now; db.prepare('DELETE FROM curve_call_path WHERE ts < ?').run(now - 30 * 86400_000); }
+    if (now - reviveAt > REVIVE_EVERY_MS) {
+      reviveAt = now;
+      try { stats.revived = await reviveSweep(now); } catch { /* RPC down: next sweep */ }
+    }
+    const reviving = (r) => r.revived_at && now - r.revived_at < REVIVE_WINDOW_MS;
 
     const rows = db.prepare(`
       SELECT * FROM curve_tokens
@@ -392,10 +440,10 @@ async function pollCurve() {
         const lastAge = r.last_checked ? (r.last_checked - r.created_at) / 60000 : -1;
         return YOUNG_CHECKPOINTS_MIN.some((cp) => cp > lastAge && cp <= ageMin);
       }
-      return Number(r.max_progress || 0) >= P.minTrackProgress || r.migrated_at;
+      return Number(r.max_progress || 0) >= P.minTrackProgress || r.migrated_at || reviving(r);
     });
     // Un-called tokens that never reached the tracking threshold → dead
-    const deadIds = rows.filter((r) => !r.signal_at && !r.migrated_at && (now - r.created_at) / 60000 > P.pollNewMin && Number(r.max_progress || 0) < P.minTrackProgress);
+    const deadIds = rows.filter((r) => !r.signal_at && !r.migrated_at && (now - r.created_at) / 60000 > P.pollNewMin && Number(r.max_progress || 0) < P.minTrackProgress && !reviving(r));
     const markDead = db.prepare('UPDATE curve_tokens SET dead = 1 WHERE mint = ?');
     for (const r of deadIds) markDead.run(r.mint);
 
@@ -413,7 +461,7 @@ async function pollCurve() {
       const pair = dex.get(r.mint);
       const ageMin = (now - r.created_at) / 60000;
       if (!pair) {
-        if (ageMin > 12 && !r.signal_at) markDead.run(r.mint);
+        if (ageMin > 12 && !r.signal_at && !reviving(r)) markDead.run(r.mint);
         continue;
       }
       stats.polled++;
