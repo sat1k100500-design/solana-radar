@@ -19,6 +19,7 @@ const path = require('node:path');
 const { db, getSettings, addLog } = require('./db');
 const { getDexTokensBatch } = require('./providers');
 const { startPumpCreateFeed } = require('./pumpCreateFeed');
+const { enqueueEarly } = require('./earlyTrades');
 
 const WS_URL = 'wss://pumpportal.fun/api/data';
 const K_CURVE = 30 * 1_073_000_000 / 1e9; // vSol * vTokens / 1e9 (initial 30 SOL / 1.073B virtual tokens)
@@ -65,7 +66,7 @@ db.exec(`
 // Activity at the moment of the call (the live columns are overwritten by later polls)
 for (const col of ['signal_buys5m INTEGER', 'signal_sells5m INTEGER', 'signal_vol5m REAL', 'signal_buys1h INTEGER',
   'signal_sells1h INTEGER', 'signal_chg5m REAL', 'signal_age_min REAL', 'score_version INTEGER',
-  'src TEXT', 'e5_json TEXT', 'e15_json TEXT', 'rv_base REAL', 'revived_at INTEGER']) {
+  'src TEXT', 'e5_json TEXT', 'e15_json TEXT', 'rv_base REAL', 'revived_at INTEGER', 'early_json TEXT']) {
   try { db.exec(`ALTER TABLE curve_tokens ADD COLUMN ${col}`); } catch { /* exists */ }
 }
 
@@ -417,6 +418,10 @@ async function pollCurve() {
     if (now - reviveAt > REVIVE_EVERY_MS) {
       reviveAt = now;
       try { stats.revived = await reviveSweep(now); } catch { /* RPC down: next sweep */ }
+    }
+    // Early buyers of fresh calls (bundle / fresh wallets / shared funder), read from chain in the background
+    for (const r of db.prepare('SELECT mint, bonding_curve, creator, signal_at FROM curve_tokens WHERE signal_at >= ? AND early_json IS NULL AND bonding_curve IS NOT NULL').all(now - 30 * 60_000)) {
+      enqueueEarly(r, (out) => db.prepare('UPDATE curve_tokens SET early_json = ? WHERE mint = ?').run(JSON.stringify(out), r.mint));
     }
     const reviving = (r) => r.revived_at && now - r.revived_at < REVIVE_WINDOW_MS;
 
