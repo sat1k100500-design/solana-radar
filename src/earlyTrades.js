@@ -11,6 +11,8 @@
  * Free RPC only (mainnet-beta + PublicNode, round-robin, throttled), ~20–60 requests per call, serial queue.
  */
 
+const { parseCreateLogs } = require('./pumpCreateFeed');
+
 const RPCS = ['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicnode.com'];
 const SPACING_MS = 140;
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -77,10 +79,10 @@ function tradesFromLogs(logs, mintBytes) {
 }
 
 /** All signatures touching the bonding curve, oldest first (null if creation is out of reach). */
-async function curveSignatures(bondingCurve) {
+async function curveSignatures(bondingCurve, maxPages = MAX_SIG_PAGES) {
   const all = [];
   let before;
-  for (let p = 0; p < MAX_SIG_PAGES; p++) {
+  for (let p = 0; p < maxPages; p++) {
     const page = await rpc('getSignaturesForAddress', [bondingCurve, { limit: 1000, before, commitment: 'confirmed' }]);
     all.push(...page);
     if (page.length < 1000) return all.reverse();
@@ -113,9 +115,14 @@ async function walletInfo(wallet, atMs) {
   return info;
 }
 
-async function collectEarly({ mint, bonding_curve: bondingCurve, creator, signal_at: signalAt }) {
+/**
+ * @param row  mint, bonding_curve, signal_at; creator (read from the create tx when missing); maxPages;
+ *             holdings: true → also what the early wallets still hold now (journal / mid-cap signals)
+ */
+async function collectEarly({ mint, bonding_curve: bondingCurve, creator: creatorIn, signal_at: signalAt, maxPages, holdings }) {
   const t0 = Date.now();
-  const sigs = await curveSignatures(bondingCurve);
+  let creator = creatorIn;
+  const sigs = await curveSignatures(bondingCurve, maxPages);
   if (!sigs) return { v: 1, truncated: true };
   const ok = sigs.filter((s) => !s.err);
   if (!ok.length) return { v: 1, empty: true };
@@ -134,9 +141,10 @@ async function collectEarly({ mint, bonding_curve: bondingCurve, creator, signal
   // Parse the first trades
   const mintBytes = base58ToBytes(mint);
   const trades = [];
-  for (const s of ok.slice(0, PARSE_TXS)) {
+  for (const [i, s] of ok.slice(0, PARSE_TXS).entries()) {
     try {
       const tx = await rpc('getTransaction', [s.signature, { encoding: 'json', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }]);
+      if (i === 0 && !creator) creator = parseCreateLogs(tx?.meta?.logMessages)?.creator || null;
       for (const t of tradesFromLogs(tx?.meta?.logMessages, mintBytes)) trades.push({ ...t, slot: s.slot, dt: s.blockTime && createTime ? s.blockTime - createTime : null });
     } catch { /* skip one tx */ }
   }
@@ -171,9 +179,38 @@ async function collectEarly({ mint, bonding_curve: bondingCurve, creator, signal
     freshWallets: wallets.filter((w) => !w.capped && (w.txs <= 10 || (w.ageMin != null && w.ageMin <= 120))).length,
     sharedFunderMax: funders.size ? Math.max(...funders.values()) : 0,
     funderIsCreator: wallets.filter((w) => w.funder && w.funder === creator).length,
-    wallets: wallets.map((w) => ({ pct: w.pct, txs: w.txs, capped: w.capped || undefined, ageMin: w.ageMin, f: w.funder ? w.funder.slice(0, 6) : undefined })),
-    ms: Date.now() - t0
+    wallets: wallets.map((w) => ({ pct: w.pct, txs: w.txs, capped: w.capped || undefined, ageMin: w.ageMin, f: w.funder ? w.funder.slice(0, 6) : undefined }))
   });
+
+  // What the early wallets still hold now (a bundle that already sold is no longer a threat; one still holding is)
+  if (holdings) {
+    const bundle = new Map();
+    for (const t of buys) if (t.slot <= createSlot + 2 && t.user !== creator) bundle.set(t.user, (bundle.get(t.user) || 0) + t.tok);
+    const check = new Set([...bundle.keys(), ...others.slice(0, 15).map(([u]) => u)]);
+    const held = new Map();
+    for (const u of [...check].slice(0, 25).concat(creator ? [creator] : [])) {
+      try {
+        const r = await rpc('getTokenAccountsByOwner', [u, { mint }, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+        held.set(u, (r?.value || []).reduce((a, v) => a + Number(v.account?.data?.parsed?.info?.tokenAmount?.amount || 0), 0));
+      } catch { /* unknown */ }
+    }
+    const sum = (keys, m) => keys.reduce((a, k) => a + (m.get(k) || 0), 0);
+    const bKeys = [...bundle.keys()].filter((k) => held.has(k));
+    const eKeys = [...check].filter((k) => held.has(k));
+    Object.assign(res, {
+      holdCheckedAt: Date.now(),
+      creator: creator ? creator.slice(0, 6) : null,
+      bundleWallets: bundle.size,
+      bundleHoldPct: pct(sum(bKeys, held)),
+      bundleBoughtCheckedPct: pct(sum(bKeys, bundle)),
+      earlyHoldPct: pct(sum(eKeys, held)),
+      earlyBoughtCheckedPct: pct(sum(eKeys, byUser)),
+      earlyWalletsHolding: eKeys.filter((k) => held.get(k) > 0).length,
+      earlyWalletsChecked: eKeys.length,
+      devHoldPct: creator && held.has(creator) ? pct(held.get(creator)) : null
+    });
+  }
+  res.ms = Date.now() - t0;
   return res;
 }
 
@@ -182,8 +219,9 @@ const queue = [];
 const queued = new Set();
 let running = false;
 function enqueueEarly(row, onDone) {
-  if (queued.has(row.mint) || !row.bonding_curve) return;
-  queued.add(row.mint);
+  const key = row.key || row.mint;
+  if (queued.has(key) || !row.bonding_curve) return;
+  queued.add(key);
   queue.push({ row, onDone });
   if (!running) drain();
 }
@@ -194,9 +232,9 @@ async function drain() {
     let out;
     try { out = await collectEarly(row); } catch (e) { out = { v: 1, err: String(e?.message || e).slice(0, 120) }; }
     try { onDone(out); } catch { /* caller */ }
-    queued.delete(row.mint);
+    queued.delete(row.key || row.mint);
   }
   running = false;
 }
 
-module.exports = { collectEarly, enqueueEarly, tradesFromLogs };
+module.exports = { collectEarly, enqueueEarly, tradesFromLogs, base58ToBytes, bytesToBase58 };
