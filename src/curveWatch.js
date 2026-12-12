@@ -20,6 +20,7 @@ const { db, getSettings, addLog } = require('./db');
 const { getDexTokensBatch } = require('./providers');
 const { startPumpCreateFeed } = require('./pumpCreateFeed');
 const { enqueueEarly } = require('./earlyTrades');
+const instaWatch = require('./instaWatch');
 
 const WS_URL = 'wss://pumpportal.fun/api/data';
 const K_CURVE = 30 * 1_073_000_000 / 1e9; // vSol * vTokens / 1e9 (initial 30 SOL / 1.073B virtual tokens)
@@ -220,6 +221,7 @@ function recordMigration(mint, now, source, pair) {
     c?.created_at ?? null, c ? (now - c.created_at) / 60000 : null, c?.dev_buy_sol ?? null, c?.signal_at ? 1 : 0,
     c?.top10_pct ?? null, c?.buys1h ?? null, c?.sells1h ?? null, c?.vol1h ?? null);
   if (c) db.prepare('UPDATE curve_migrations SET e5_json = ?, e15_json = ?, launch_src = ? WHERE mint = ?').run(c.e5_json ?? null, c.e15_json ?? null, c.src ?? null, mint);
+  try { instaWatch.onMigration(mint, now, c); } catch { /* stats only */ }
   return Boolean(c);
 }
 
@@ -789,7 +791,8 @@ function getCurveSnapshot() {
     live,
     calls: calls.slice(0, 80),
     topCalls: [...calls].sort((a, b) => b.maxX - a.maxX).slice(0, 10),
-    migrations: getMigrationSnapshot(now)
+    migrations: getMigrationSnapshot(now),
+    insta: instaWatch.getInstaSnapshot(now)
   };
 }
 
@@ -798,6 +801,7 @@ function startCurveWatch() {
   if (pollTimer) return;
   stopped = false;
   connectWs();
+  instaWatch.startInstaWatch();
   if (process.env.CURVE_CHAIN_FEED !== '0') {
     chainFeed = startPumpCreateFeed({
       onCreate: (ev, source) => insertCreate(ev, 'chain:' + source),
@@ -819,6 +823,7 @@ function stopCurveWatch() {
   stopped = true;
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
+  instaWatch.stopInstaWatch();
   try { ws?.close(); } catch {}
   try { chainFeed?.stop(); } catch {}
   chainFeed = null;

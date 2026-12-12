@@ -79,4 +79,4 @@ function recordJournalBundles() {
   return { queued };
 }
 
-module.exports = { recordJournalBundles, pumpBondingCurve };
+module.exports = { recordJournalBundles, pumpBondingCurve, findPda };

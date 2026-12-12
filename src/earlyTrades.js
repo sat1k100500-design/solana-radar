@@ -237,4 +237,4 @@ async function drain() {
   running = false;
 }
 
-module.exports = { collectEarly, enqueueEarly, tradesFromLogs, base58ToBytes, bytesToBase58 };
+module.exports = { collectEarly, enqueueEarly, tradesFromLogs, base58ToBytes, bytesToBase58, rpc, curveSignatures, walletInfo };
