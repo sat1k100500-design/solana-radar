@@ -1,0 +1,22 @@
+{
+  "_doc": "Wallets the user asked to watch by hand (spotted on a winner). walletHarvest puts them first in the free-audit queue. Statistics only: not the active base.",
+  "wallets": [
+    { "address": "2JupqK1GwUPUJHTgvqohdYZmW4VJuKWm6tEeMbGJdpcG", "note": "CONCENTRIC +8s 0.72 SOL; same funder as 8Jm2b" },
+    { "address": "8Jm2bynXqtmSo8A29mVBXaoNVhZhnf2FnusR488mbgTQ", "note": "CONCENTRIC +10s 0.59 SOL; same funder as 2JupqK" },
+    { "address": "CDiwVMAgxLyCHkTCG1xD75Vgt5yw1Te8WuyLx6u7izZw", "note": "CONCENTRIC +8s 0.56 SOL" },
+    { "address": "CFHRUpFp5YwMxuZMaMb7BDnasxVw5uUpLbZShxknHujP", "note": "CONCENTRIC +10s 0.50 SOL" },
+    { "address": "AXLkPRnTB2A7Jwsob22A855Uc5C551s172TVGfpjuVHz", "note": "CONCENTRIC +13s 0.51 SOL, 7 txs" },
+    { "address": "5QQ5Xi9iyY29th4bt5q9GEA1QFSVprMDk6FRadupE7Aj", "note": "CONCENTRIC +162s 1.51 SOL" },
+    { "address": "9ca2AqD9J5Cu3WbXwwy1E1Do2PAVNHVTKh3fnvgfpX3U", "note": "CONCENTRIC +246s 0.60 SOL, sold 2.44 on the curve" },
+    { "address": "DkoiuZC1zCup1D3NA5Ty4vHo6nUTQK5Cug1xnvxyyDem", "note": "CONCENTRIC +359s 0.60 SOL" },
+    { "address": "DnEjCTW5ZDAuTLrckvP1Jgih5fCSLeiN8gAvkW95uboN", "note": "CONCENTRIC +388s 2.00 SOL, still holds" },
+    { "address": "HAfHKT6NEJ3D8vxLnLY2osS6s1CKmv8aJKv53mt3Gdze", "note": "CONCENTRIC +392s 0.51 SOL" },
+    { "address": "HbKqbAsLvnUVuPPwLY4bnHmUg77bpTq5Q4Lwi8smr1Fi", "note": "CONCENTRIC +394s 0.50 SOL, still holds" },
+    { "address": "8rsRMpmPAXvAzbyhJPhuQL7EcUp7bhANeMBN44wDztfW", "note": "CONCENTRIC +401s 0.52 SOL, wallet made 7 min after launch, still holds" },
+    { "address": "2Wpp7CuKiQ3fv995rkCxQmW1gGhzWTM7pFd5LGGGafGK", "note": "CONCENTRIC +453s 0.78 SOL, fresh wallet" },
+    { "address": "82v1qAthjoaqvdYoa5WYC9JGzqS3BBJR3zBj5nCnyd3d", "note": "CONCENTRIC +467s 2.01 SOL" },
+    { "address": "BH1NrkEwNAY6RLDAPbBrxwoJY8m6ASMCRsboFfvbsJ6C", "note": "CONCENTRIC +484s 1.50 SOL" },
+    { "address": "D7qiP9q3WjBCPzRw7ooeQUnj6saxwUtLUb1WiA3LddD8", "note": "CONCENTRIC +496s 0.87 SOL, still holds" },
+    { "address": "5wE5JncKxdnPvhArsBRF2FPwjfgvNuppdtPBUaavhE7W", "note": "CONCENTRIC +529s 0.50 SOL" }
+  ]
+}

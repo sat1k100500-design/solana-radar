@@ -198,6 +198,22 @@ function seedFromHelius() {
     WHERE COALESCE(chain, 'solana') = 'solana' AND audited_at IS NOT NULL AND is_banned = 0 AND pnl_sol >= 2`).run(now, now).changes;
 }
 
+/** Wallets the user spotted by hand (src/huntSeeds.json): first in the audit queue (seed = 3 beats any harvest score). */
+function seedManual() {
+  let list = [];
+  try { list = require('./huntSeeds.json').wallets || []; } catch { return 0; }
+  const now = Date.now();
+  const up = db.prepare(`INSERT INTO wallet_cands (address, hits, seed, tokens, best_x, sol_total, first_seen, last_seen) VALUES (?, 0, 3, ?, 0, 0, ?, ?)
+    ON CONFLICT(address) DO UPDATE SET seed = 3, tokens = CASE WHEN wallet_cands.tokens IS NULL OR wallet_cands.tokens = '[]' THEN excluded.tokens ELSE wallet_cands.tokens END`);
+  let n = 0;
+  for (const w of list) {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w.address || '')) continue;
+    up.run(w.address, JSON.stringify([String(w.note || 'вручную').split(' ')[0]]), now, now);
+    n++;
+  }
+  return n;
+}
+
 // ---------- 2. Audit ----------
 
 async function auditFree(address) {
@@ -259,7 +275,7 @@ function nextAuditTarget() {
     LEFT JOIN wallet_free_audit a ON a.address = c.address
     LEFT JOIN wallets w ON w.address = c.address
     WHERE (a.address IS NULL OR (a.tier = 'ERR' AND a.audited_at < ?)) AND COALESCE(w.is_banned, 0) = 0
-    ORDER BY (c.hits * 10 + c.seed * 15 + MIN(c.best_x, 50) / 10.0) DESC, c.sol_total DESC
+    ORDER BY (c.hits * 10 + MIN(c.seed, 1) * 15 + (c.seed >= 3) * 100 + MIN(c.best_x, 50) / 10.0) DESC, c.sol_total DESC
     LIMIT 1`).get(now - REAUDIT_MS);
   return c?.address || null;
 }
@@ -301,6 +317,7 @@ function startWalletHarvest() {
   stopped = false;
   st.startedAt = Date.now();
   try { seedFromHelius(); } catch (e) { st.lastErr = String(e?.message || e); }
+  try { seedManual(); } catch (e) { st.lastErr = String(e?.message || e); }
   const loop = async () => {
     if (stopped) return;
     let busy = false;
@@ -324,12 +341,12 @@ function getWalletHuntSnapshot() {
   const queue = one(`SELECT COUNT(*) AS n FROM wallet_cands c LEFT JOIN wallet_free_audit a ON a.address = c.address WHERE a.address IS NULL`).n;
   const list = db.prepare(`
     SELECT a.*, c.hits, c.tokens, c.seed FROM wallet_free_audit a LEFT JOIN wallet_cands c ON c.address = a.address
-    WHERE a.banned = 0 AND a.tier != 'ERR' AND (a.tier IN ('S', 'A') OR a.pnl_sol >= 2)
-    ORDER BY CASE a.tier WHEN 'S' THEN 1 WHEN 'A' THEN 2 ELSE 3 END, a.pnl_sol DESC LIMIT 30`).all().map((r) => {
+    WHERE a.tier != 'ERR' AND ((a.banned = 0 AND (a.tier IN ('S', 'A') OR a.pnl_sol >= 2)) OR c.seed >= 3)
+    ORDER BY CASE a.tier WHEN 'S' THEN 1 WHEN 'A' THEN 2 ELSE 3 END, a.banned, a.pnl_sol DESC LIMIT 40`).all().map((r) => {
     let tokens = [];
     try { tokens = JSON.parse(r.tokens || '[]'); } catch { /* none */ }
     return {
-      address: r.address, tier: r.tier, role: r.role, hits: r.hits || 0, seed: Boolean(r.seed), tokens,
+      address: r.address, tier: r.tier, role: r.role, hits: r.hits || 0, seed: r.seed || 0, banned: Boolean(r.banned), banReason: r.ban_reason, tokens,
       closed: r.closed, winrate: r.winrate, medianX: r.median_x, pnlSol: r.pnl_sol, avgBetSol: r.avg_bet_sol,
       tradesPerDay: r.trades_per_day, avgHoldMin: r.avg_hold_min, spanH: r.span_h, parsed: r.parsed,
       fwdClosed: r.fwd_closed, fwdWins: r.fwd_wins, fwdPnlSol: r.fwd_pnl_sol,

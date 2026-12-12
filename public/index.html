@@ -3508,12 +3508,12 @@ function renderWalletHunt() {
   const list = h.list || [];
   const pnl = (v) => v == null ? '—' : `<span style="font-weight:700;color:${v > 0 ? 'var(--success)' : v < 0 ? 'var(--danger)' : 'var(--fg-muted)'}">${v > 0 ? '+' : ''}${Number(v).toFixed(1)} SOL</span>`;
   el.innerHTML = list.length ? list.map((w) => {
-    const where = w.hits ? `${w.hits}× ${(w.tokens || []).slice(-4).map(escapeHtml).join(', ')}` : (w.seed ? 'из Helius-аудита' : '—');
+    const where = w.seed >= 3 ? `вручную · ${(w.tokens || []).map(escapeHtml).join(', ')}` : w.hits ? `${w.hits}× ${(w.tokens || []).slice(-4).map(escapeHtml).join(', ')}` : (w.seed ? 'из Helius-аудита' : '—');
     const fwd = w.fwdClosed == null ? '<span class="text-muted">ждёт перепроверки</span>' : (w.fwdClosed ? `${w.fwdWins}/${w.fwdClosed} в плюс • ${pnl(w.fwdPnlSol)}` : '<span class="text-muted">новых сделок нет</span>');
     const tierColor = w.tier === 'S' ? 'var(--success)' : w.tier === 'A' ? 'var(--primary)' : 'var(--fg-muted)';
     return `<tr>
       <td class="mono" style="font-size:11px"><a href="https://gmgn.ai/sol/address/${w.address}" target="_blank" rel="noopener">${shortAddr(w.address)}</a></td>
-      <td><span style="font-weight:700;color:${tierColor}">${w.tier === 'WATCH' ? '—' : w.tier}</span><div class="text-muted" style="font-size:10px">${escapeHtml(w.role || '')}</div></td>
+      <td><span style="font-weight:700;color:${w.banned ? 'var(--danger)' : tierColor}">${w.banned ? 'бот' : w.tier === 'WATCH' ? '—' : w.tier}</span><div class="text-muted" style="font-size:10px">${escapeHtml(w.banned ? (w.banReason || w.role || '') : (w.role || ''))}</div></td>
       <td style="font-size:11px">${where}</td>
       <td class="mono">${w.closed ?? 0} • ${Number(w.winrate || 0).toFixed(0)}%<div class="text-muted" style="font-size:10px">медиана выигрыша ${Number(w.medianX || 0).toFixed(2)}x</div></td>
       <td class="mono">${pnl(w.pnlSol)}<div class="text-muted" style="font-size:10px">за ${w.spanH != null ? (w.spanH >= 48 ? Math.round(w.spanH / 24) + ' дн' : Math.round(w.spanH) + ' ч') : '—'}</div></td>
