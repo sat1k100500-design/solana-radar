@@ -1236,6 +1236,18 @@
       </div>
     </div>
 
+    <div class="panel" id="hunt-panel">
+      <div class="panel-header"><div class="panel-title">🔎 Охота на смартов — ранние покупатели наших иксов</div></div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Берём тех, кто купил на кривой (после первых 3 слотов, от 0.2 SOL) токены, сделавшие у нас 5x+ (кривая, миграции) или 3x+ (журнал), и проверяем их историю через бесплатный RPC: до 400 последних сделок вместо 200 у Helius. Правила тиров те же. Это только статистика: в активную базу, скоринг и Telegram не попадает. Предложенные S/A перепроверяются раз в сутки: «после» = сделки по токенам, купленным уже после первой проверки, то есть честная проверка вперёд.</div>
+      <div id="hunt-stats"></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Кошелёк</th><th>Тир</th><th>Где замечен</th><th>Закрыто / винрейт</th><th>PnL</th><th>Ставка / сделок в день</th><th>После проверки</th></tr></thead>
+          <tbody id="hunt-list"></tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="panel">
       <div class="panel-header">
         <div class="panel-title">Добавить кошелек вручную</div>
@@ -1730,6 +1742,7 @@ function hydrateChainSlice(target, slice, snapAt, chain = 'solana') {
   if (!slice) return;
   const c = normChain(chain);
   if (slice.curve && Number(slice.curve.updatedAt || 0) >= Number(target.curve?.updatedAt || 0)) target.curve = slice.curve;
+  if (slice.walletHunt && Number(slice.walletHunt.updatedAt || 0) >= Number(target.walletHunt?.updatedAt || 0)) target.walletHunt = slice.walletHunt;
   const sigs = (slice.radar?.signals || []).filter(s => !isPurgedMint(s.mint));
   const snapNewer = !target.signals.length || (snapAt || 0) > (target.stats?.lastRunAt || 0);
   if (snapNewer) {
@@ -2934,6 +2947,7 @@ function buildBrowserState(chain = activeChain) {
       entries: jEntries
     },
     curve: cs.curve || null,
+    walletHunt: cs.walletHunt || null,
     settings: BSTORE.settings,
     logs: BSTORE.logs
   };
@@ -3473,6 +3487,42 @@ function fwdBadge(w) {
   return `<div class="${color}" style="font-size:10px">После повышения: ${wins}✓ ${losses}✗ ${flats}~ из ${n}${label}</div>`;
 }
 
+function escapeHtml(str) { return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function renderWalletHunt() {
+  const panel = document.getElementById('hunt-panel');
+  if (!panel) return;
+  panel.classList.toggle('hidden', activeChain !== 'solana');
+  const h = STATE?.walletHunt;
+  const statsEl = document.getElementById('hunt-stats');
+  const el = document.getElementById('hunt-list');
+  if (!h) { statsEl.innerHTML = ''; el.innerHTML = '<tr><td colspan="7" class="text-muted" style="text-align:center;padding:18px">Данные появятся после следующей публикации с ПК-раннера.</td></tr>'; return; }
+  const kpis = [
+    ['Иксов разобрано', `${h.winnersHarvested} <span class="text-muted" style="font-size:11px">/ ещё ${h.winnersPending}</span>`],
+    ['Кандидатов', h.candidates], ['В 2+ иксах', h.multiHit], ['В очереди', h.queue],
+    ['Проверено', h.audited], ['Боты', h.banned], ['В плюсе', h.profitable], ['5+ закрытых сделок', h.enoughHistory],
+    ['Предложено S', h.proposedS], ['Предложено A', h.proposedA]
+  ];
+  statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;padding:2px 0 8px">' + kpis.map(([k, val]) =>
+    `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:15px">${val ?? 0}</div></div>`
+  ).join('') + '</div>';
+  const list = h.list || [];
+  const pnl = (v) => v == null ? '—' : `<span style="font-weight:700;color:${v > 0 ? 'var(--success)' : v < 0 ? 'var(--danger)' : 'var(--fg-muted)'}">${v > 0 ? '+' : ''}${Number(v).toFixed(1)} SOL</span>`;
+  el.innerHTML = list.length ? list.map((w) => {
+    const where = w.hits ? `${w.hits}× ${(w.tokens || []).slice(-4).map(escapeHtml).join(', ')}` : (w.seed ? 'из Helius-аудита' : '—');
+    const fwd = w.fwdClosed == null ? '<span class="text-muted">ждёт перепроверки</span>' : (w.fwdClosed ? `${w.fwdWins}/${w.fwdClosed} в плюс • ${pnl(w.fwdPnlSol)}` : '<span class="text-muted">новых сделок нет</span>');
+    const tierColor = w.tier === 'S' ? 'var(--success)' : w.tier === 'A' ? 'var(--primary)' : 'var(--fg-muted)';
+    return `<tr>
+      <td class="mono" style="font-size:11px"><a href="https://gmgn.ai/sol/address/${w.address}" target="_blank" rel="noopener">${shortAddr(w.address)}</a></td>
+      <td><span style="font-weight:700;color:${tierColor}">${w.tier === 'WATCH' ? '—' : w.tier}</span><div class="text-muted" style="font-size:10px">${escapeHtml(w.role || '')}</div></td>
+      <td style="font-size:11px">${where}</td>
+      <td class="mono">${w.closed ?? 0} • ${Number(w.winrate || 0).toFixed(0)}%<div class="text-muted" style="font-size:10px">медиана выигрыша ${Number(w.medianX || 0).toFixed(2)}x</div></td>
+      <td class="mono">${pnl(w.pnlSol)}<div class="text-muted" style="font-size:10px">за ${w.spanH != null ? (w.spanH >= 48 ? Math.round(w.spanH / 24) + ' дн' : Math.round(w.spanH) + ' ч') : '—'}</div></td>
+      <td class="mono" style="font-size:11px">${Number(w.avgBetSol || 0).toFixed(2)} SOL<div class="text-muted" style="font-size:10px">${w.tradesPerDay ?? '—'}/день • держит ${w.avgHoldMin ? Math.round(w.avgHoldMin) + ' мин' : '—'}</div></td>
+      <td style="font-size:11px">${fwd}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="text-muted" style="text-align:center;padding:18px">Прибыльных кандидатов пока нет — проверка идёт.</td></tr>';
+}
+
 function renderWallets() {
   const meta = CHAIN_CFG[activeChain];
   const { stats, list } = STATE.wallets;
@@ -3487,6 +3537,7 @@ function renderWallets() {
   document.getElementById('wf-banned').textContent = stats.botsBanned || 0;
   document.getElementById('wf-active').textContent = stats.activeTracked || 0;
   document.getElementById('wf-breakdown').textContent = `${stats.tierS || 0} Tier-S • ${stats.tierA || 0} Tier-A • ${stats.freshCex || 0} Fresh CEX`;
+  renderWalletHunt();
 
   const tbody = document.getElementById('wallet-tbody');
   if (!list.length) {

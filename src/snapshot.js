@@ -44,6 +44,13 @@ function buildFullSnapshot() {
     try { bcurve = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.chains?.bsc?.curve || null; } catch {}
   }
   bsc.curve = bcurve;
+  // Smart-wallet hunt on free RPC (PC runner only) — statistics, shown on the Smart tab
+  let hunt = null;
+  try { hunt = require('./walletHarvest').getWalletHuntSnapshot(); } catch {}
+  if (!hunt) {
+    try { hunt = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.chains?.solana?.walletHunt || null; } catch {}
+  }
+  sol.walletHunt = hunt;
 
   return {
     chains: {
