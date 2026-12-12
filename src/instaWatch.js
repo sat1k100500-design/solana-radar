@@ -297,7 +297,7 @@ function getInstaSnapshot(now = Date.now()) {
       buyerIsDev: buyers[0]?.dev === true, buyerTxs: buyers[0] ? (buyers[0].capped ? '50+' : buyers[0].txs) : null, buyerAgeMin: buyers[0] && !buyers[0].capped ? (buyers[0].ageMin ?? null) : null,
       halfMin: min(r.buyer_half_at), halfX: x(r.buyer_half_mcap_sol), outMin: min(r.buyer_out_at), outX: x(r.buyer_out_mcap_sol),
       done: r.done === 1, err: r.setup_err || null,
-      invalid: r.invalid || m?.invalid || null,
+      invalid: r.invalid || m?.invalid || (first > MIG_MCAP_SOL * 20 ? 'капа нарисована' : null), // rows from before the pool-share check
       bigSupply: isBigSupply(r), supplyB: Number((Number(r.supply_raw || SUPPLY_RAW) / 1e15).toFixed(2))
     };
   };
