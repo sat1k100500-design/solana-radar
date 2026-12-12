@@ -747,7 +747,8 @@ function getCurveSnapshot() {
     score: r.score, stage: r.stage, reject: r.reject_reason
   }));
 
-  const calledRows = db.prepare('SELECT * FROM curve_tokens WHERE signal_at IS NOT NULL ORDER BY signal_at DESC LIMIT 400').all();
+  // All calls, no LIMIT: LIMIT 400 silently dropped the oldest calls (incl. the best ones) from the top-10 and stats.
+  const calledRows = db.prepare('SELECT * FROM curve_tokens WHERE signal_at IS NOT NULL ORDER BY signal_at DESC').all();
   const calls = calledRows.map((r) => {
     const v = curveVerdict(r);
     return {
