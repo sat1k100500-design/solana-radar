@@ -58,6 +58,28 @@ function poolOf(mint) {
   return findPda([Buffer.from('pool'), Buffer.alloc(2), base58ToBytes(authority), base58ToBytes(mint), base58ToBytes(WSOL)], AMM_PROGRAM);
 }
 
+/** The PumpSwap pool created by the curve's Migrate/MigrateV2 tx: { pool, data } or null. */
+async function poolFromMigrationTx(mint, bondingCurve) {
+  const sigs = await rpc('getSignaturesForAddress', [bondingCurve, { limit: 50, commitment: 'confirmed' }]);
+  const mintBytes = base58ToBytes(mint);
+  for (const s of (sigs || []).filter((x) => !x.err).slice(0, 6)) {
+    const tx = await rpc('getTransaction', [s.signature, { encoding: 'json', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }]);
+    if (!(tx?.meta?.logMessages || []).some((l) => /Instruction: Migrate/.test(l))) continue;
+    const keys = [...(tx.transaction?.message?.accountKeys || []), ...(tx.meta?.loadedAddresses?.writable || []), ...(tx.meta?.loadedAddresses?.readonly || [])];
+    for (let i = 0; i < keys.length; i += 10) { // PublicNode allows 10 accounts per call
+      const chunk = keys.slice(i, i + 10);
+      const res = await rpc('getMultipleAccounts', [chunk, { encoding: 'base64', dataSlice: { offset: 0, length: 203 }, commitment: 'confirmed' }]);
+      for (const [k, a] of (res?.value || []).entries()) {
+        if (a?.owner !== AMM_PROGRAM) continue;
+        const b = Buffer.from(a.data[0], 'base64');
+        if (b.length >= 203 && b.subarray(43, 75).equals(mintBytes)) return { pool: chunk[k], data: b };
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
 function solUsdNow() {
   const r = db.prepare('SELECT base_mcap FROM curve_migrations WHERE base_mcap > 0 ORDER BY migrated_at DESC LIMIT 1').get();
   return r ? Number(r.base_mcap) / MIG_MCAP_SOL : 0;
@@ -99,13 +121,21 @@ async function setup(mint, migratedAt, c, ttm, src) {
   try {
     // 1. Pool vaults first, so the price is tracked from the first seconds
     // The migrate event (PumpPortal) often arrives before the RPC node sees the block: retry for ~1.5 min
+    // MigrateV2 (CreateV2 tokens) uses another pool creator, so the derived address can miss: then the pool is taken
+    // from the migration tx itself (the AMM-owned account whose base mint is ours).
     let d = null;
     for (let attempt = 0; attempt < 12 && !d; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, 4000 + attempt * 1000));
       let acc = null;
-      try { acc = await rpc('getAccountInfo', [pool, { encoding: 'base64', commitment: 'confirmed' }]); } catch { continue; }
+      try { acc = await rpc('getAccountInfo', [pool, { encoding: 'base64', commitment: 'confirmed' }]); } catch { /* retry */ }
       const b = acc?.value?.data?.[0] ? Buffer.from(acc.value.data[0], 'base64') : null;
-      if (b && b.length >= 203 && acc.value.owner === AMM_PROGRAM) d = b;
+      if (b && b.length >= 203 && acc.value.owner === AMM_PROGRAM) { d = b; break; }
+      if (attempt >= 1) {
+        try {
+          const found = await poolFromMigrationTx(mint, c.bonding_curve || pumpBondingCurve(mint));
+          if (found) { d = found.data; db.prepare('UPDATE insta_tokens SET pool = ? WHERE mint = ?').run(found.pool, mint); }
+        } catch { /* retry */ }
+      }
     }
     if (!d) throw new Error('пул не найден');
     let supplyRaw = SUPPLY_RAW;
@@ -132,7 +162,8 @@ async function setup(mint, migratedAt, c, ttm, src) {
         }
       } catch { /* skip one tx */ }
     }
-    const pct = (raw) => Number((100 * raw / supplyRaw).toFixed(2));
+    // Shares are of the launch supply (1B, or more for 2B launches): a dev who burns what it bought must not show 170%
+    const pct = (raw) => Number((100 * raw / Math.max(supplyRaw, SUPPLY_RAW)).toFixed(2));
     // The curve buyer is often the dev itself (create + buy of ~79% in one tx), so the creator counts as a buyer too
     // (big: true); the dev's holding is tracked in any case.
     const buyers = [...byUser.entries()].filter(([, tok]) => pct(tok) >= BUYER_MIN_PCT)
@@ -217,8 +248,8 @@ async function tick() {
       const mcap = (quote / 1e9) / (base / 1e6) * (supply / 1e6);
       const quoteSol = quote / 1e9;
       const sum = (from, n) => amounts.slice(from, from + n).reduce((s, v) => s + (v || 0), 0);
-      const buyerPct = hasBuyers ? Number((100 * sum(start + 2, nBuyer) / supply).toFixed(2)) : null;
-      const devPct = nDev ? Number((100 * sum(start + 2 + nBuyer, nDev) / supply).toFixed(2)) : null;
+      const buyerPct = hasBuyers ? Number((100 * sum(start + 2, nBuyer) / Math.max(supply, SUPPLY_RAW)).toFixed(2)) : null;
+      const devPct = nDev ? Number((100 * sum(start + 2 + nBuyer, nDev) / Math.max(supply, SUPPLY_RAW)).toFixed(2)) : null;
       const newPeak = mcap > Number(r.peak_mcap_sol || 0);
       const peak = newPeak ? mcap : Number(r.peak_mcap_sol);
       const minAfter = newPeak ? mcap : Math.min(Number(r.min_after_peak_sol || mcap), mcap);
