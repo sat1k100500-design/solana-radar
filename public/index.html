@@ -3760,7 +3760,7 @@ function renderInsta(cv) {
   const xs = (x) => (x == null ? '' : ` <span style="font-weight:700;color:${x >= 2 ? 'var(--success)' : x < 0.5 ? 'var(--danger)' : 'var(--fg-muted)'}">${Number(x).toFixed(2)}x</span>`);
   el.innerHTML = list.length ? list.map((t) => {
     const who = t.boughtPct != null
-      ? `${Number(t.boughtPct).toFixed(0)}% → держит ${t.holdPct == null ? '?' : Number(t.holdPct).toFixed(1) + '%'}<div class="text-muted" style="font-size:10px">${t.buyerTxs != null ? t.buyerTxs + ' tx' : ''}${t.buyerAgeMin != null ? ' • кошельку ' + t.buyerAgeMin + ' мин' : ''}${t.devHoldPct != null ? ' • дев ' + Number(t.devHoldPct).toFixed(1) + '%' : ''}</div>`
+      ? `${t.buyerIsDev ? 'сам дев ' : ''}${Number(t.boughtPct).toFixed(0)}% → держит ${t.holdPct == null ? '?' : Number(t.holdPct).toFixed(1) + '%'}<div class="text-muted" style="font-size:10px">${t.buyerTxs != null ? t.buyerTxs + ' tx' : ''}${t.buyerAgeMin != null ? ' • кошельку ' + t.buyerAgeMin + ' мин' : ''}${t.devHoldPct != null ? ' • дев ' + Number(t.devHoldPct).toFixed(1) + '%' : ''}</div>`
       : `<span class="text-muted">${t.err ? curveEsc(t.err) : 'ищу…'}</span>`;
     const out = t.outMin != null ? `весь: ${t.outMin} мин${xs(t.outX)}` : t.halfMin != null ? '' : '<span class="text-muted">ещё держит</span>';
     const half = t.halfMin != null ? `<div class="mono" style="font-size:11px">половина: ${t.halfMin} мин${xs(t.halfX)}</div>` : '';

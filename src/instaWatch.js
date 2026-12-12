@@ -115,31 +115,26 @@ async function setup(mint, migratedAt, c, ttm, src) {
       } catch { /* skip one tx */ }
     }
     const pct = (raw) => Number((100 * raw / SUPPLY_RAW).toFixed(2));
-    const buyers = [...byUser.entries()].filter(([u, tok]) => u !== creator && pct(tok) >= BUYER_MIN_PCT)
+    // The curve buyer is often the dev itself (create + buy of ~79% in one tx), so the creator counts as a buyer too
+    // (big: true); the dev's holding is tracked in any case.
+    const buyers = [...byUser.entries()].filter(([, tok]) => pct(tok) >= BUYER_MIN_PCT)
       .sort((a, b) => b[1] - a[1]).slice(0, MAX_BUYERS);
+    if (creator && !buyers.some(([u]) => u === creator)) buyers.push([creator, byUser.get(creator) || 0]);
     const list = [];
     for (const [w, tok] of buyers) {
-      const e = { w, pct: pct(tok), acc: [] };
+      const e = { w, pct: pct(tok), acc: [], big: pct(tok) >= BUYER_MIN_PCT || undefined, dev: w === creator || undefined };
       try {
         const r = await rpc('getTokenAccountsByOwner', [w, { mint }, { encoding: 'base64', commitment: 'confirmed' }]);
         e.acc = (r?.value || []).map((v) => v.pubkey);
       } catch { /* none found */ }
-      try { Object.assign(e, await walletInfo(w, c.created_at)); } catch { /* skip */ }
+      if (e.big) { try { Object.assign(e, await walletInfo(w, c.created_at)); } catch { /* skip */ } }
       list.push(e);
     }
-    if (creator) {
-      const e = { w: creator, dev: true, pct: pct(byUser.get(creator) || 0), acc: [] };
-      try {
-        const r = await rpc('getTokenAccountsByOwner', [creator, { mint }, { encoding: 'base64', commitment: 'confirmed' }]);
-        e.acc = (r?.value || []).map((v) => v.pubkey);
-      } catch { /* none */ }
-      list.push(e);
-    }
-    const boughtPct = Number(list.filter((e) => !e.dev).reduce((s, e) => s + e.pct, 0).toFixed(2));
+    const boughtPct = Number(list.filter((e) => e.big).reduce((s, e) => s + e.pct, 0).toFixed(2));
     db.prepare('UPDATE insta_tokens SET creator = ?, buyers_json = ?, buyer_bought_pct = ?, setup_at = ? WHERE mint = ?')
       .run(creator, JSON.stringify(list), boughtPct, Date.now(), mint);
-    const top = list.find((e) => !e.dev);
-    addLog('curve', `Мгновенная миграция: ${mint.slice(0, 6)}… кривая выкуплена за ${ttm.toFixed(0)} с${top ? `, покупатель ${top.pct}% (${top.capped ? '50+' : top.txs} tx)` : ''}, слежу 6ч`);
+    const top = list.find((e) => e.big);
+    addLog('curve', `Мгновенная миграция: ${mint.slice(0, 6)}… кривая выкуплена за ${ttm.toFixed(0)} с${top ? `, ${top.dev ? 'сам дев' : 'покупатель'} ${top.pct}% (${top.capped ? '50+' : top.txs} tx)` : ''}, слежу 6ч`);
   } catch (e) {
     db.prepare('UPDATE insta_tokens SET setup_err = ?, setup_at = ? WHERE mint = ?').run(String(e?.message || e).slice(0, 120), Date.now(), mint);
   }
@@ -171,11 +166,11 @@ async function tick() {
     const keys = [];
     const plan = due.map((r) => {
       const list = JSON.parse(r.buyers_json || '[]');
-      const buyerAcc = list.filter((e) => !e.dev).flatMap((e) => e.acc || []);
+      const buyerAcc = list.filter((e) => e.big).flatMap((e) => e.acc || []);
       const devAcc = list.filter((e) => e.dev).flatMap((e) => e.acc || []);
       const start = keys.length;
       keys.push(r.base_vault, r.quote_vault, ...buyerAcc, ...devAcc);
-      return { r, start, nBuyer: buyerAcc.length, nDev: devAcc.length, hasBuyers: list.length > 0 };
+      return { r, start, nBuyer: buyerAcc.length, nDev: devAcc.length, hasBuyers: list.some((e) => e.big) };
     });
     const amounts = new Array(keys.length).fill(null);
     for (let i = 0; i < keys.length; i += 100) {
@@ -239,13 +234,13 @@ function getInstaSnapshot(now = Date.now()) {
     const x = (v) => (first > 0 && v ? Number((v / first).toFixed(2)) : null);
     const min = (t) => (t ? Math.round((t - r.migrated_at) / 60000) : null);
     const m = !r.symbol ? symbolOf.get(r.mint) : null;
-    const buyers = JSON.parse(r.buyers_json || '[]').filter((e) => !e.dev);
+    const buyers = JSON.parse(r.buyers_json || '[]').filter((e) => e.big);
     return {
       mint: r.mint, symbol: r.symbol || m?.symbol || '', name: r.name || m?.name || '', migratedAt: r.migrated_at, ttmSec: r.ttm_sec,
       firstMcap: first * usd, peakMcap: Number(r.peak_mcap_sol || 0) * usd, curMcap: Number(r.cur_mcap_sol || 0) * usd,
       peakX: x(r.peak_mcap_sol), peakMin: min(r.peak_at), curX: x(r.cur_mcap_sol),
       boughtPct: r.buyer_bought_pct, holdPct: r.buyer_hold_pct, devHoldPct: r.dev_hold_pct,
-      buyerTxs: buyers[0] ? (buyers[0].capped ? '50+' : buyers[0].txs) : null, buyerAgeMin: buyers[0] && !buyers[0].capped ? (buyers[0].ageMin ?? null) : null,
+      buyerIsDev: buyers[0]?.dev === true, buyerTxs: buyers[0] ? (buyers[0].capped ? '50+' : buyers[0].txs) : null, buyerAgeMin: buyers[0] && !buyers[0].capped ? (buyers[0].ageMin ?? null) : null,
       halfMin: min(r.buyer_half_at), halfX: x(r.buyer_half_mcap_sol), outMin: min(r.buyer_out_at), outX: x(r.buyer_out_mcap_sol),
       done: r.done === 1, err: r.setup_err || null
     };

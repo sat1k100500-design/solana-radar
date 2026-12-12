@@ -17,7 +17,7 @@ const RPCS = ['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicn
 const SPACING_MS = 140;
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const SUPPLY_RAW = 1e15; // 1B tokens, 6 decimals
-const MAX_SIG_PAGES = 10;
+const MAX_SIG_PAGES = 40; // busy curves pass 10k signatures (incl. failed snipes) within minutes; 10 pages truncated 48% of calls
 const PARSE_TXS = 40;
 const WALLETS = 8;
 
