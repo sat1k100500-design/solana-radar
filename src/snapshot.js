@@ -37,6 +37,13 @@ function buildFullSnapshot() {
   }
   sol.curve = curve;
   const bsc = buildChainSlice('bsc');
+  // BNB launchpads (flap.sh / four.meme) — also PC-runner only
+  let bcurve = null;
+  try { bcurve = require('./bscCurve').getBscCurveSnapshot(); } catch {}
+  if (!bcurve) {
+    try { bcurve = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.chains?.bsc?.curve || null; } catch {}
+  }
+  bsc.curve = bcurve;
 
   return {
     chains: {

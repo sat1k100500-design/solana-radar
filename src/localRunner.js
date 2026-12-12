@@ -35,6 +35,7 @@ const { runWalletDiscovery, scanSmartWalletBuys } = require('./walletEngine');
 const { hydrateDbFromSnapshot, embedSnapshotIntoHtml } = require('./snapshot');
 const { dispatchTelegramAlerts } = require('./telegram');
 const { startCurveWatch } = require('./curveWatch');
+const { startBscCurve } = require('./bscCurve');
 const { getDexHealth } = require('./providers');
 const { recordJournalPaths } = require('./journalPath');
 const { recordJournalBundles } = require('./journalBundle');
@@ -112,6 +113,7 @@ async function main() {
   await step('hydrate', () => hydrateDbFromSnapshot());
   await step('purge', () => purgeDangerousJournalEntries());
   if (process.env.RUNNER_CURVE !== '0') { startCurveWatch(); log('curve watch started (pump.fun pre-migration, journal only)'); }
+  if (process.env.RUNNER_BSC_CURVE !== '0') { startBscCurve(); log('bsc curve started (flap.sh + four.meme, statistics only)'); }
 
   let cycle = 0;
   let lastSlow = 0;

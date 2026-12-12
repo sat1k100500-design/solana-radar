@@ -1363,6 +1363,46 @@
 
   <!-- TAB 5: PRE-MIGRATION (pump.fun bonding curve, Solana only, journal only) -->
   <div id="tab-curve" class="shell hidden" style="margin:0;max-width:none;">
+    <div id="curve-bsc" class="hidden">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">🧪 BNB: flap.sh + four.meme — запуски и миграции (только статистика, без Telegram)</div>
+        <div class="mono text-muted" id="bsc-feed" style="font-size:11px"></div>
+      </div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Все запуски, сделки на кривой и миграции читаются прямо из блокчейна BNB (логи контрактов flap.sh и four.meme). Миграция на flap.sh — когда продано 800 млн токенов и в кривой 16 BNB: пул PancakeSwap получает 200 млн токенов и эти 16 BNB. X считается от цены в момент миграции (то, что заплатил бы покупатель сразу на PancakeSwap); цена — из резервов пула, каждые 10 с первые 10 мин, потом реже, 24 ч.</div>
+      <div id="bsc-stats"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-header"><div class="panel-title">⚡ Мгновенные миграции BNB — кривую выкупили за минуту</div></div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">На BNB кривую обычно выкупает не один кошелёк, а стая снайпер-ботов (по 3–6% каждый). «Покупатели кривой» — все кошельки, получившие с кривой ≥2% до миграции, и сколько они держат сейчас.</div>
+      <div id="bsc-insta-stats"></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Токен</th><th>Миграция</th><th>Покупатели кривой</th><th>Старт</th><th>Пик → X</th><th>Покупатели вышли</th><th>Сейчас</th></tr></thead>
+          <tbody id="bsc-insta-list"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-header"><div class="panel-title">Все миграции за 24ч</div></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Токен</th><th>Миграция</th><th>Старт</th><th>Пик → X</th><th>Сейчас</th></tr></thead>
+          <tbody id="bsc-mig-list"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-header"><div class="panel-title">Сейчас на кривой (заполнена ≥50%)</div></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Токен</th><th>Кривая</th><th>Возраст</th><th>Пок./прод.</th><th>Объём</th></tr></thead>
+          <tbody id="bsc-live"></tbody>
+        </table>
+      </div>
+    </div>
+    </div>
+    <div id="curve-sol">
     <div class="panel">
       <div class="panel-header">
         <div class="panel-title">🧪 До миграции — эксперимент (только журнал, без Telegram)</div>
@@ -1409,6 +1449,7 @@
           <tbody id="curve-live"></tbody>
         </table>
       </div>
+    </div>
     </div>
   </div>
 
@@ -2944,7 +2985,6 @@ function streamBadge(stream) {
   return 'b-stair';
 }
 function switchTab(tab) {
-  if (tab === 'curve' && activeChain === 'bsc') tab = 'radar';
   activeTab = tab;
   document.querySelectorAll('.tab-btn, .dock-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   ['radar', 'wallets', 'journal', 'curve', 'settings'].forEach(t => {
@@ -2957,8 +2997,6 @@ function switchTab(tab) {
 
 function updateChainChrome() {
   const meta = CHAIN_CFG[activeChain];
-  document.querySelectorAll('[data-tab="curve"]').forEach(b => { b.style.display = activeChain === 'bsc' ? 'none' : ''; });
-  if (activeChain === 'bsc' && activeTab === 'curve') switchTab('radar');
   const iconEl = document.getElementById('brand-icon');
   if (iconEl) {
     iconEl.textContent = meta.icon;
@@ -3709,6 +3747,13 @@ function curveSocials(so) {
 }
 function curveTokenCell(t) {
   const mint = curveEsc(t.mint);
+  if (t.chain === 'bsc') {
+    const plat = t.platform === 'four'
+      ? `<a href="https://four.meme/token/${mint}" target="_blank" rel="noreferrer noopener" style="font-size:10px;color:var(--fg-muted)">four</a>`
+      : '<span style="font-size:10px;color:var(--fg-muted)">flap</span>';
+    return `<div class="mono" style="font-weight:700"><a href="https://dexscreener.com/bsc/${mint}" target="_blank" rel="noreferrer noopener" style="color:var(--info);text-decoration:none">$${curveEsc(t.symbol || '?')} ↗</a> ${plat}</div>
+    <div class="text-muted" style="font-size:10px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${curveEsc(t.name || '')}</div>`;
+  }
   return `<div class="mono" style="font-weight:700"><a href="https://dexscreener.com/solana/${mint}" target="_blank" rel="noreferrer noopener" style="color:var(--info);text-decoration:none">$${curveEsc(t.symbol || '?')} ↗</a> <a href="https://pump.fun/coin/${mint}" target="_blank" rel="noreferrer noopener" style="font-size:10px;color:var(--fg-muted)">pump</a></div>
     <div class="text-muted" style="font-size:10px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${curveEsc(t.name || '')}</div>`;
 }
@@ -3740,16 +3785,17 @@ function renderCurveTop(cv) {
     </tr>`;
   }).join('') : '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:18px">Сигналов пока нет.</td></tr>';
 }
-function renderInsta(cv) {
-  const statsEl = document.getElementById('insta-stats');
-  const el = document.getElementById('insta-list');
+function renderInsta(cv, statsId = 'insta-stats', listId = 'insta-list') {
+  const statsEl = document.getElementById(statsId);
+  const el = document.getElementById(listId);
+  const bsc = statsId !== 'insta-stats';
   if (!statsEl || !el) return;
   const ins = cv?.insta;
   if (!ins) { statsEl.innerHTML = ''; el.innerHTML = '<tr><td colspan="7" class="text-muted" style="text-align:center;padding:18px">Данные появятся после следующей публикации с ПК-раннера.</td></tr>'; return; }
   const st = ins.stats || {};
   const v = (x, suf = '') => (x == null ? '—' : x + suf);
   const kpis = [
-    ['Отслежено', st.tracked || 0], ['С итогом (6ч)', st.finished || 0], ['Вне статистики (2B / нарисованная капа)', st.excluded || 0], ['2x+', (st.pct2x || 0) + '%'], ['3x+', (st.pct3x || 0) + '%'],
+    ['Отслежено', st.tracked || 0], [bsc ? 'С итогом (24ч)' : 'С итогом (6ч)', st.finished || 0], ['Вне статистики (2B / нарисованная капа)', st.excluded || 0], ['2x+', (st.pct2x || 0) + '%'], ['3x+', (st.pct3x || 0) + '%'],
     ['4x+', (st.pct4x || 0) + '%'], ['Медиана пика', v(st.medPeakX, 'x')], ['Пик через', v(st.medPeakMin, ' мин')],
     ['Пик до выхода покупателя', (st.pctPeakBeforeBuyerOut || 0) + '%'], ['Покупатель сбросил половину', st.medHalfMin == null ? '—' : st.medHalfMin + ' мин @ ' + v(st.medHalfX, 'x')]
   ];
@@ -3759,7 +3805,9 @@ function renderInsta(cv) {
   const list = ins.list || [];
   const xs = (x) => (x == null ? '' : ` <span style="font-weight:700;color:${x >= 2 ? 'var(--success)' : x < 0.5 ? 'var(--danger)' : 'var(--fg-muted)'}">${Number(x).toFixed(2)}x</span>`);
   el.innerHTML = list.length ? list.map((t) => {
-    const who = t.boughtPct != null
+    const who = bsc && t.boughtPct != null
+      ? `${t.buyersN || ''}${t.buyersN ? ' кош. ' : ''}${Number(t.boughtPct).toFixed(0)}% → держат ${t.holdPct == null ? '?' : Number(t.holdPct).toFixed(1) + '%'}<div class="text-muted" style="font-size:10px">${t.buyerTxs != null ? 'крупнейший: ' + (t.buyerTxs >= 10000 ? 'бот, ' : '') + t.buyerTxs + ' tx' : ''}${t.devHoldPct != null ? ' • дев ' + Number(t.devHoldPct).toFixed(1) + '%' : ''}</div>`
+      : t.boughtPct != null
       ? `${t.buyerIsDev ? 'сам дев ' : ''}${Number(t.boughtPct).toFixed(0)}% → держит ${t.holdPct == null ? '?' : Number(t.holdPct).toFixed(1) + '%'}<div class="text-muted" style="font-size:10px">${t.buyerTxs != null ? t.buyerTxs + ' tx' : ''}${t.buyerAgeMin != null ? ' • кошельку ' + t.buyerAgeMin + ' мин' : ''}${t.devHoldPct != null ? ' • дев ' + Number(t.devHoldPct).toFixed(1) + '%' : ''}</div>`
       : `<span class="text-muted">${t.err ? curveEsc(t.err) : 'ищу…'}</span>`;
     const out = t.outMin != null ? `весь: ${t.outMin} мин${xs(t.outX)}` : t.halfMin != null ? '' : '<span class="text-muted">ещё держит</span>';
@@ -3775,8 +3823,63 @@ function renderInsta(cv) {
     </tr>`;
   }).join('') : '<tr><td colspan="7" class="text-muted" style="text-align:center;padding:18px">За 24ч мгновенных миграций пока не было (или раннер только начал следить).</td></tr>';
 }
+function renderBscCurve(cv) {
+  const feedEl = document.getElementById('bsc-feed');
+  const statsEl = document.getElementById('bsc-stats');
+  const migEl = document.getElementById('bsc-mig-list');
+  const liveEl = document.getElementById('bsc-live');
+  const cnt = document.getElementById('cnt-curve');
+  if (!feedEl || !migEl) return;
+  if (!cv || !cv.migrations) {
+    if (cnt) cnt.textContent = '0';
+    feedEl.textContent = '';
+    statsEl.innerHTML = '<div class="empty">Данные появятся после следующей публикации с ПК-раннера (поток BNB работает только на ПК).</div>';
+    migEl.innerHTML = ''; liveEl.innerHTML = '';
+    renderInsta(null, 'bsc-insta-stats', 'bsc-insta-list');
+    return;
+  }
+  const f = cv.feed || {};
+  const ms = cv.migrations.stats || {};
+  if (cnt) cnt.textContent = ms.last24h || 0;
+  const stale = Date.now() - Number(cv.updatedAt || 0) > 40 * 60 * 1000;
+  const ch = f.createsLastHour || {};
+  const d = f.day || {};
+  feedEl.innerHTML = `${f.ok && !stale ? '🟢 поток BNB' : '🔴 поток не обновляется'} • запусков за час: flap ${ch.flap || 0}, four ${ch.four || 0} • за 24ч миграций: flap ${d.flap?.migrations || 0} из ${d.flap?.creates || 0}, four ${d.four?.migrations || 0} из ${d.four?.creates || 0}${f.lagSec != null ? ' • отставание ' + f.lagSec + ' с' : ''}${f.bnbUsd ? ' • BNB $' + f.bnbUsd : ''} • ${fmtTimeHHMM(cv.updatedAt)}`;
+  const v = (x, suf = '') => (x == null ? '—' : x + suf);
+  const kpis = [
+    ['Миграций 24ч', ms.last24h || 0], ['Из них мгновенных', ms.insta24h || 0], ['С итогом (24ч)', ms.finished || 0],
+    ['2x+', (ms.pct2x || 0) + '%'], ['3x+', (ms.pct3x || 0) + '%'], ['5x+', (ms.pct5x || 0) + '%'],
+    ['Медиана пика', v(ms.medPeakX, 'x')], ['Пик через', v(ms.medPeakMin, ' мин')]
+  ];
+  statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;padding:2px 0 6px">' + kpis.map(([k, val]) =>
+    `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:15px">${val}</div></div>`
+  ).join('') + '</div>';
+  renderInsta(cv, 'bsc-insta-stats', 'bsc-insta-list');
+  const xs = (x) => (x == null ? '' : ` <span style="font-weight:700;color:${x >= 2 ? 'var(--success)' : x < 0.5 ? 'var(--danger)' : 'var(--fg-muted)'}">${Number(x).toFixed(2)}x</span>`);
+  const usd = (x) => (x ? fmtUsd(x) : '—');
+  const list = cv.migrations.list || [];
+  migEl.innerHTML = list.length ? list.map((t) => `<tr>
+      <td>${curveTokenCell(t)}</td>
+      <td class="mono" style="font-size:11px">${fmtTimeHHMM(t.migratedAt)}<div class="text-muted">${t.ttmSec != null ? 'кривая за ' + (t.ttmSec < 120 ? Math.round(t.ttmSec) + ' с' : Math.round(t.ttmSec / 60) + ' мин') : 'запуск не видели'}${t.quoteSym && t.quoteSym !== 'BNB' ? ' • за ' + t.quoteSym : ''}</div>${t.insta ? '<span class="badge b-wallet">мгновенная</span>' : ''}${t.invalid ? `<span class="badge b-danger" title="${curveEsc(t.invalid)}">нарисованная капа</span>` : ''}</td>
+      <td class="mono">${usd(t.firstMcap)}</td>
+      <td class="mono">${usd(t.peakMcap)}${xs(t.peakX)}<div class="text-muted" style="font-size:10px">${t.peakMin != null && t.peakX > 1 ? 'через ' + t.peakMin + ' мин' : ''}</div></td>
+      <td class="mono">${usd(t.curMcap)}${xs(t.curX)}<div class="text-muted" style="font-size:10px">${t.err ? curveEsc(t.err) : t.done ? 'трекинг окончен' : 'слежу'}</div></td>
+    </tr>`).join('') : '<tr><td colspan="5" class="text-muted" style="text-align:center;padding:18px">За 24ч миграций пока не было (или раннер только начал следить).</td></tr>';
+  const live = cv.live || [];
+  liveEl.innerHTML = live.length ? live.map((t) => `<tr>
+      <td>${curveTokenCell(t)}</td>
+      <td>${curveBar(t.progress)}</td>
+      <td class="mono">${t.ageMin} мин</td>
+      <td class="mono">${t.buys || 0}/${t.sells || 0}</td>
+      <td class="mono">${t.vol ? Number(t.vol).toFixed(t.volSym === 'USD' ? 0 : 2) + ' ' + (t.volSym || '') : '—'}</td>
+    </tr>`).join('') : '<tr><td colspan="5" class="text-muted" style="text-align:center;padding:18px">Сейчас нет токенов, заполнивших кривую хотя бы на 50%.</td></tr>';
+}
 function renderCurve() {
   const cv = STATE?.curve;
+  const isBsc = activeChain === 'bsc';
+  document.getElementById('curve-bsc')?.classList.toggle('hidden', !isBsc);
+  document.getElementById('curve-sol')?.classList.toggle('hidden', isBsc);
+  if (isBsc) { renderBscCurve(cv); return; }
   const cnt = document.getElementById('cnt-curve');
   const feedEl = document.getElementById('curve-feed');
   const statsEl = document.getElementById('curve-stats');
