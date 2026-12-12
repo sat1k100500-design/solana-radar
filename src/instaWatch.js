@@ -47,6 +47,10 @@ db.exec(`
 // Some launches mint 2B instead of 1B (an agent wallet gets the extra billion and dumps it into the pool within seconds):
 // MCap and holder % use the real supply, and such tokens are kept out of the stats
 try { db.exec('ALTER TABLE insta_tokens ADD COLUMN supply_raw REAL'); } catch { /* exists */ }
+// A real graduation opens with ~20.7% of supply in the pool. Under 5% at our first look (seconds after migration) means
+// a painted MCap: the dev holds ~99% and a few thousand SOL sit against a sliver of tokens. Same idea as curve_migrations.invalid.
+try { db.exec('ALTER TABLE insta_tokens ADD COLUMN invalid TEXT'); } catch { /* exists */ }
+const PAINTED_POOL_SHARE = 0.05;
 const isBigSupply = (r) => Number(r.supply_raw || SUPPLY_RAW) > SUPPLY_RAW * 1.01;
 
 function poolOf(mint) {
@@ -225,7 +229,11 @@ async function tick() {
         if (!outAt && buyerPct <= bought * 0.05) { outAt = now; outMcap = mcap; }
       }
       // Drained pool after the first half hour: nothing left to measure
-      const done = now - r.migrated_at > 1800_000 && quoteSol < 0.5 ? 1 : 0;
+      let done = now - r.migrated_at > 1800_000 && quoteSol < 0.5 ? 1 : 0;
+      if (r.first_mcap_sol == null && base / supply < PAINTED_POOL_SHARE) {
+        db.prepare('UPDATE insta_tokens SET invalid = ? WHERE mint = ?').run(`капа нарисована: в пуле ${(100 * base / supply).toFixed(1)}% токенов`, r.mint);
+        done = 1;
+      }
       upd.run(now, mcap, quoteSol, mcap, now, peak, newPeak ? now : r.peak_at, minAfter, buyerPct, devPct,
         halfAt ?? null, halfMcap ?? null, outAt ?? null, outMcap ?? null, done, r.mint);
       const last = pathLast.get(r.mint);
@@ -241,14 +249,14 @@ async function tick() {
 
 /** Site block: recent instant migrations + stats over finished ones (X from the first on-chain price we saw). */
 function getInstaSnapshot(now = Date.now()) {
-  const symbolOf = db.prepare('SELECT symbol, name FROM curve_migrations WHERE mint = ?');
+  const symbolOf = db.prepare('SELECT symbol, name, invalid FROM curve_migrations WHERE mint = ?');
   const solUsd = solUsdNow();
   const view = (r) => {
     const first = Number(r.first_mcap_sol || 0);
     const usd = Number(r.sol_usd || solUsd || 0);
     const x = (v) => (first > 0 && v ? Number((v / first).toFixed(2)) : null);
     const min = (t) => (t ? Math.round((t - r.migrated_at) / 60000) : null);
-    const m = !r.symbol ? symbolOf.get(r.mint) : null;
+    const m = symbolOf.get(r.mint);
     const buyers = JSON.parse(r.buyers_json || '[]').filter((e) => e.big);
     return {
       mint: r.mint, symbol: r.symbol || m?.symbol || '', name: r.name || m?.name || '', migratedAt: r.migrated_at, ttmSec: r.ttm_sec,
@@ -258,18 +266,19 @@ function getInstaSnapshot(now = Date.now()) {
       buyerIsDev: buyers[0]?.dev === true, buyerTxs: buyers[0] ? (buyers[0].capped ? '50+' : buyers[0].txs) : null, buyerAgeMin: buyers[0] && !buyers[0].capped ? (buyers[0].ageMin ?? null) : null,
       halfMin: min(r.buyer_half_at), halfX: x(r.buyer_half_mcap_sol), outMin: min(r.buyer_out_at), outX: x(r.buyer_out_mcap_sol),
       done: r.done === 1, err: r.setup_err || null,
+      invalid: r.invalid || m?.invalid || null,
       bigSupply: isBigSupply(r), supplyB: Number((Number(r.supply_raw || SUPPLY_RAW) / 1e15).toFixed(2))
     };
   };
   const list = db.prepare('SELECT * FROM insta_tokens WHERE migrated_at >= ? ORDER BY migrated_at DESC LIMIT 40').all(now - 24 * 3600_000).map(view);
   const finAll = db.prepare('SELECT * FROM insta_tokens WHERE done = 1 AND first_mcap_sol > 0').all().map(view);
-  const fin = finAll.filter((t) => !t.bigSupply);
+  const fin = finAll.filter((t) => !t.bigSupply && !t.invalid);
   const n = fin.length;
   const pct = (f) => (n ? Math.round((fin.filter(f).length / n) * 100) : 0);
   const med = (a) => { const s = a.filter((v) => v != null).sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : null; };
   return {
     stats: {
-      tracked: db.prepare('SELECT COUNT(*) AS c FROM insta_tokens').get().c, finished: n, bigSupply: finAll.length - n,
+      tracked: db.prepare('SELECT COUNT(*) AS c FROM insta_tokens').get().c, finished: n, excluded: finAll.length - n,
       pct2x: pct((t) => t.peakX >= 2), pct3x: pct((t) => t.peakX >= 3), pct4x: pct((t) => t.peakX >= 4),
       medPeakX: med(fin.map((t) => t.peakX)), medPeakMin: med(fin.map((t) => t.peakMin)),
       pctPeakBeforeBuyerOut: pct((t) => t.outMin != null && t.peakMin != null && t.peakMin <= t.outMin),
