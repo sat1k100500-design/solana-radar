@@ -90,9 +90,16 @@ async function setup(mint, migratedAt, c, ttm, src) {
     .run(mint, c.symbol || '', c.name || '', c.creator || '', c.created_at, migratedAt, Number(ttm.toFixed(2)), src, pool, solUsdNow() || null);
   try {
     // 1. Pool vaults first, so the price is tracked from the first seconds
-    const acc = await rpc('getAccountInfo', [pool, { encoding: 'base64', commitment: 'confirmed' }]);
-    const d = acc?.value?.data?.[0] ? Buffer.from(acc.value.data[0], 'base64') : null;
-    if (!d || d.length < 203 || acc.value.owner !== AMM_PROGRAM) throw new Error('пул не найден');
+    // The migrate event (PumpPortal) often arrives before the RPC node sees the block: retry for ~1.5 min
+    let d = null;
+    for (let attempt = 0; attempt < 12 && !d; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 4000 + attempt * 1000));
+      let acc = null;
+      try { acc = await rpc('getAccountInfo', [pool, { encoding: 'base64', commitment: 'confirmed' }]); } catch { continue; }
+      const b = acc?.value?.data?.[0] ? Buffer.from(acc.value.data[0], 'base64') : null;
+      if (b && b.length >= 203 && acc.value.owner === AMM_PROGRAM) d = b;
+    }
+    if (!d) throw new Error('пул не найден');
     const baseVault = bytesToBase58(d.subarray(139, 171));
     const quoteVault = bytesToBase58(d.subarray(171, 203));
     db.prepare('UPDATE insta_tokens SET base_vault = ?, quote_vault = ? WHERE mint = ?').run(baseVault, quoteVault, mint);
@@ -101,7 +108,7 @@ async function setup(mint, migratedAt, c, ttm, src) {
     // 2. Who bought the curve (few txs: create, the big buy, the migration + failed snipes)
     const bc = c.bonding_curve || pumpBondingCurve(mint);
     const sigs = (await curveSignatures(bc, 2)) || [];
-    const ok = sigs.filter((s) => !s.err).slice(0, 12);
+    const ok = sigs.filter((s) => !s.err).slice(0, 25);
     const mintBytes = base58ToBytes(mint);
     let creator = c.creator || '';
     const byUser = new Map();
