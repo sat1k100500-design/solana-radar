@@ -159,6 +159,12 @@ const qIns = db.prepare(`INSERT OR IGNORE INTO bsc_tokens (token, platform, crea
 const qTrade = db.prepare(`UPDATE bsc_tokens SET buys = buys + ?, sells = sells + ?, vol_quote = vol_quote + ?, last_trade_at = ?,
   progress = COALESCE(?, progress), max_progress = MAX(COALESCE(max_progress, 0), COALESCE(?, 0)) WHERE token = ?`);
 const qProg = db.prepare('UPDATE bsc_tokens SET progress = ?, max_progress = MAX(COALESCE(max_progress, 0), ?) WHERE token = ?');
+// tokens launched before we started listening still trade and migrate: keep a stub row (no launch time) so they show up
+const qStub = db.prepare('INSERT OR IGNORE INTO bsc_tokens (token, platform, progress, max_progress) VALUES (?, ?, 0, 0)');
+function upsert(stmt, platform, args) {
+  const token = args[args.length - 1];
+  if (stmt.run(...args).changes === 0) { qStub.run(token, platform); stmt.run(...args); }
+}
 const qQuote = db.prepare('UPDATE bsc_tokens SET quote = ? WHERE token = ?');
 const qMig = db.prepare('UPDATE bsc_tokens SET migrated_at = ?, migrated_block = ?, progress = 100, max_progress = 100 WHERE token = ?');
 const qTok = db.prepare('SELECT * FROM bsc_tokens WHERE token = ?');
@@ -212,13 +218,13 @@ async function poll() {
         } else if (t0 === T.flapBuy || t0 === T.flapSell) {
           const buy = t0 === T.flapBuy;
           const at = Number(bigW(w[0])) * 1000 || tsOf(blk);
-          qTrade.run(buy ? 1 : 0, buy ? 0 : 1, num18(w[4]), at, null, null, addrW(w[1]));
+          upsert(qTrade, 'flap', [buy ? 1 : 0, buy ? 0 : 1, num18(w[4]), at, null, null, addrW(w[1])]);
           bump('flap', at, 'trades');
         } else if (t0 === T.flapLaunch) {
           migrations.push({ platform: 'flap', token: addrW(w[0]), pool: addrW(w[1]), amount: num18(w[2]), funds: num18(w[3]), block: blk, at: tsOf(blk), tx: lg.transactionHash });
         } else if (t0 === T.flapProgress) {
           const p = Number(bigW(w[1])) / 1e16; // 1e18 = 100%
-          if (Number.isFinite(p)) qProg.run(Math.min(100, p), Math.min(100, p), addrW(w[0]));
+          if (Number.isFinite(p)) upsert(qProg, 'flap', [Math.min(100, p), Math.min(100, p), addrW(w[0])]);
         } else if (t0 === T.flapQuote) {
           const q = addrW(w[1]);
           qQuote.run(/^0x0+$/.test(q) ? WBNB : q, addrW(w[0]));
@@ -235,7 +241,7 @@ async function poll() {
           const at = tsOf(blk);
           const offers = num18(w[6]);
           const prog = Math.max(0, Math.min(100, (1 - offers / CURVE_TOKENS) * 100));
-          qTrade.run(buy ? 1 : 0, buy ? 0 : 1, num18(w[4]), at, prog, prog, addrW(w[0]));
+          upsert(qTrade, 'four', [buy ? 1 : 0, buy ? 0 : 1, num18(w[4]), at, prog, prog, addrW(w[0])]);
           bump('four', at, 'trades');
         } else if (t0 === T.fourLiq) {
           const q = addrW(w[2]);
@@ -430,9 +436,19 @@ async function retrySetups() {
   }
 }
 
+/** Name/symbol for stub rows that got far enough on the curve to be shown. */
+async function fillMeta() {
+  const rows = db.prepare("SELECT token FROM bsc_tokens WHERE (symbol IS NULL OR symbol = '') AND max_progress >= 40 LIMIT 20").all();
+  if (!rows.length) return;
+  const res = await calls(rows.flatMap((r) => [[r.token, SEL.symbol], [r.token, SEL.name]]));
+  const upd = db.prepare('UPDATE bsc_tokens SET symbol = ?, name = ? WHERE token = ?');
+  rows.forEach((r, i) => upd.run(decodeStr(res[i * 2]) || '?', decodeStr(res[i * 2 + 1]) || '', r.token));
+}
+
 function prune() {
   const now = Date.now();
   db.prepare('DELETE FROM bsc_tokens WHERE created_at < ? AND migrated_at IS NULL').run(now - 48 * 3600_000);
+  db.prepare('DELETE FROM bsc_tokens WHERE created_at IS NULL AND migrated_at IS NULL AND COALESCE(last_trade_at, 0) < ?').run(now - 48 * 3600_000);
   db.prepare('DELETE FROM bsc_path WHERE ts < ?').run(now - 30 * 86400_000);
   db.prepare('DELETE FROM bsc_feed_hourly WHERE hour < ?').run(now - 30 * 86400_000);
 }
@@ -479,7 +495,7 @@ function getBscCurveSnapshot(now = Date.now()) {
   const hour = (p, k) => db.prepare(`SELECT COALESCE(SUM(${k}), 0) AS c FROM bsc_feed_hourly WHERE platform = ? AND hour >= ?`).get(p, now - 24 * 3600_000).c;
   const live = db.prepare(`SELECT * FROM bsc_tokens WHERE migrated_at IS NULL AND progress >= 50 AND last_trade_at >= ? ORDER BY progress DESC LIMIT 15`).all(now - 15 * 60_000)
     .map((t) => ({
-      chain: 'bsc', mint: t.token, platform: t.platform, symbol: t.symbol, name: t.name, progress: t.progress, ageMin: Math.round((now - t.created_at) / 60000),
+      chain: 'bsc', mint: t.token, platform: t.platform, symbol: t.symbol, name: t.name, progress: t.progress, ageMin: t.created_at ? Math.round((now - t.created_at) / 60000) : null,
       buys: t.buys, sells: t.sells, vol: t.vol_quote, volSym: t.platform === 'four' ? '' : (t.quote === WBNB || !t.quote ? 'BNB' : STABLES.has(t.quote) ? 'USD' : '')
     }));
   return {
@@ -530,10 +546,10 @@ function startBscCurve() {
   tickTimer = setInterval(async () => {
     if (tickBusy) return;
     tickBusy = true;
-    try { await bnbUsd(); await tick(); } catch { /* next round */ } finally { tickBusy = false; }
+    try { await bnbUsd(); await tick(); await fillMeta(); } catch { /* next round */ } finally { tickBusy = false; }
   }, 5000);
   loop();
 }
 function stopBscCurve() { if (timer) clearInterval(timer); if (tickTimer) clearInterval(tickTimer); timer = null; tickTimer = null; }
 
-module.exports = { startBscCurve, stopBscCurve, getBscCurveSnapshot, poll, tick, setup, onMigration, rpc, calls, bnbUsd, _state: st };
+module.exports = { startBscCurve, stopBscCurve, getBscCurveSnapshot, poll, tick, setup, onMigration, fillMeta, rpc, calls, bnbUsd, _state: st };

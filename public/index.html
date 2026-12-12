@@ -3869,7 +3869,7 @@ function renderBscCurve(cv) {
   liveEl.innerHTML = live.length ? live.map((t) => `<tr>
       <td>${curveTokenCell(t)}</td>
       <td>${curveBar(t.progress)}</td>
-      <td class="mono">${t.ageMin} мин</td>
+      <td class="mono">${t.ageMin != null ? t.ageMin + ' мин' : '<span class="text-muted">старше</span>'}</td>
       <td class="mono">${t.buys || 0}/${t.sells || 0}</td>
       <td class="mono">${t.vol ? Number(t.vol).toFixed(t.volSym === 'USD' ? 0 : 2) + ' ' + (t.volSym || '') : '—'}</td>
     </tr>`).join('') : '<tr><td colspan="5" class="text-muted" style="text-align:center;padding:18px">Сейчас нет токенов, заполнивших кривую хотя бы на 50%.</td></tr>';
