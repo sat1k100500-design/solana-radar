@@ -44,6 +44,10 @@ db.exec(`
     PRIMARY KEY (mint, ts)
   ) WITHOUT ROWID;
 `);
+// Some launches mint 2B instead of 1B (an agent wallet gets the extra billion and dumps it into the pool within seconds):
+// MCap and holder % use the real supply, and such tokens are kept out of the stats
+try { db.exec('ALTER TABLE insta_tokens ADD COLUMN supply_raw REAL'); } catch { /* exists */ }
+const isBigSupply = (r) => Number(r.supply_raw || SUPPLY_RAW) > SUPPLY_RAW * 1.01;
 
 function poolOf(mint) {
   const authority = findPda([Buffer.from('pool-authority'), base58ToBytes(mint)], PUMP_PROGRAM);
@@ -100,6 +104,9 @@ async function setup(mint, migratedAt, c, ttm, src) {
       if (b && b.length >= 203 && acc.value.owner === AMM_PROGRAM) d = b;
     }
     if (!d) throw new Error('пул не найден');
+    let supplyRaw = SUPPLY_RAW;
+    try { supplyRaw = Number((await rpc('getTokenSupply', [mint, { commitment: 'confirmed' }]))?.value?.amount) || SUPPLY_RAW; } catch { /* assume 1B */ }
+    db.prepare('UPDATE insta_tokens SET supply_raw = ? WHERE mint = ?').run(supplyRaw, mint);
     const baseVault = bytesToBase58(d.subarray(139, 171));
     const quoteVault = bytesToBase58(d.subarray(171, 203));
     db.prepare('UPDATE insta_tokens SET base_vault = ?, quote_vault = ? WHERE mint = ?').run(baseVault, quoteVault, mint);
@@ -121,7 +128,7 @@ async function setup(mint, migratedAt, c, ttm, src) {
         }
       } catch { /* skip one tx */ }
     }
-    const pct = (raw) => Number((100 * raw / SUPPLY_RAW).toFixed(2));
+    const pct = (raw) => Number((100 * raw / supplyRaw).toFixed(2));
     // The curve buyer is often the dev itself (create + buy of ~79% in one tx), so the creator counts as a buyer too
     // (big: true); the dev's holding is tracked in any case.
     const buyers = [...byUser.entries()].filter(([, tok]) => pct(tok) >= BUYER_MIN_PCT)
@@ -202,11 +209,12 @@ async function tick() {
       const base = amounts[start];
       const quote = amounts[start + 1];
       if (!(base > 0)) continue;
-      const mcap = (quote / 1e9) / (base / 1e6) * 1e9;
+      const supply = Number(r.supply_raw || SUPPLY_RAW);
+      const mcap = (quote / 1e9) / (base / 1e6) * (supply / 1e6);
       const quoteSol = quote / 1e9;
       const sum = (from, n) => amounts.slice(from, from + n).reduce((s, v) => s + (v || 0), 0);
-      const buyerPct = hasBuyers ? Number((100 * sum(start + 2, nBuyer) / SUPPLY_RAW).toFixed(2)) : null;
-      const devPct = nDev ? Number((100 * sum(start + 2 + nBuyer, nDev) / SUPPLY_RAW).toFixed(2)) : null;
+      const buyerPct = hasBuyers ? Number((100 * sum(start + 2, nBuyer) / supply).toFixed(2)) : null;
+      const devPct = nDev ? Number((100 * sum(start + 2 + nBuyer, nDev) / supply).toFixed(2)) : null;
       const newPeak = mcap > Number(r.peak_mcap_sol || 0);
       const peak = newPeak ? mcap : Number(r.peak_mcap_sol);
       const minAfter = newPeak ? mcap : Math.min(Number(r.min_after_peak_sol || mcap), mcap);
@@ -249,17 +257,19 @@ function getInstaSnapshot(now = Date.now()) {
       boughtPct: r.buyer_bought_pct, holdPct: r.buyer_hold_pct, devHoldPct: r.dev_hold_pct,
       buyerIsDev: buyers[0]?.dev === true, buyerTxs: buyers[0] ? (buyers[0].capped ? '50+' : buyers[0].txs) : null, buyerAgeMin: buyers[0] && !buyers[0].capped ? (buyers[0].ageMin ?? null) : null,
       halfMin: min(r.buyer_half_at), halfX: x(r.buyer_half_mcap_sol), outMin: min(r.buyer_out_at), outX: x(r.buyer_out_mcap_sol),
-      done: r.done === 1, err: r.setup_err || null
+      done: r.done === 1, err: r.setup_err || null,
+      bigSupply: isBigSupply(r), supplyB: Number((Number(r.supply_raw || SUPPLY_RAW) / 1e15).toFixed(2))
     };
   };
   const list = db.prepare('SELECT * FROM insta_tokens WHERE migrated_at >= ? ORDER BY migrated_at DESC LIMIT 40').all(now - 24 * 3600_000).map(view);
-  const fin = db.prepare('SELECT * FROM insta_tokens WHERE done = 1 AND first_mcap_sol > 0').all().map(view);
+  const finAll = db.prepare('SELECT * FROM insta_tokens WHERE done = 1 AND first_mcap_sol > 0').all().map(view);
+  const fin = finAll.filter((t) => !t.bigSupply);
   const n = fin.length;
   const pct = (f) => (n ? Math.round((fin.filter(f).length / n) * 100) : 0);
   const med = (a) => { const s = a.filter((v) => v != null).sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : null; };
   return {
     stats: {
-      tracked: db.prepare('SELECT COUNT(*) AS c FROM insta_tokens').get().c, finished: n,
+      tracked: db.prepare('SELECT COUNT(*) AS c FROM insta_tokens').get().c, finished: n, bigSupply: finAll.length - n,
       pct2x: pct((t) => t.peakX >= 2), pct3x: pct((t) => t.peakX >= 3), pct4x: pct((t) => t.peakX >= 4),
       medPeakX: med(fin.map((t) => t.peakX)), medPeakMin: med(fin.map((t) => t.peakMin)),
       pctPeakBeforeBuyerOut: pct((t) => t.outMin != null && t.peakMin != null && t.peakMin <= t.outMin),

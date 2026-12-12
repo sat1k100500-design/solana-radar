@@ -3749,7 +3749,7 @@ function renderInsta(cv) {
   const st = ins.stats || {};
   const v = (x, suf = '') => (x == null ? '—' : x + suf);
   const kpis = [
-    ['Отслежено', st.tracked || 0], ['С итогом (6ч)', st.finished || 0], ['2x+', (st.pct2x || 0) + '%'], ['3x+', (st.pct3x || 0) + '%'],
+    ['Отслежено', st.tracked || 0], ['С итогом (6ч)', st.finished || 0], ['Supply 2B (вне статистики)', st.bigSupply || 0], ['2x+', (st.pct2x || 0) + '%'], ['3x+', (st.pct3x || 0) + '%'],
     ['4x+', (st.pct4x || 0) + '%'], ['Медиана пика', v(st.medPeakX, 'x')], ['Пик через', v(st.medPeakMin, ' мин')],
     ['Пик до выхода покупателя', (st.pctPeakBeforeBuyerOut || 0) + '%'], ['Покупатель сбросил половину', st.medHalfMin == null ? '—' : st.medHalfMin + ' мин @ ' + v(st.medHalfX, 'x')]
   ];
@@ -3766,7 +3766,7 @@ function renderInsta(cv) {
     const half = t.halfMin != null ? `<div class="mono" style="font-size:11px">половина: ${t.halfMin} мин${xs(t.halfX)}</div>` : '';
     return `<tr>
       <td>${curveTokenCell(t)}</td>
-      <td class="mono" style="font-size:11px">${fmtTimeHHMM(t.migratedAt)}<div class="text-muted">кривая за ${t.ttmSec != null ? Math.round(t.ttmSec) : '?'} с</div></td>
+      <td class="mono" style="font-size:11px">${fmtTimeHHMM(t.migratedAt)}<div class="text-muted">кривая за ${t.ttmSec != null ? Math.round(t.ttmSec) : '?'} с</div>${t.bigSupply ? `<span class="badge b-danger" title="эмиссия больше 1 млрд: лишние токены у бота, сливаются в пул сразу; в статистику не входит">supply ${t.supplyB}B</span>` : ''}</td>
       <td class="mono" style="font-size:11px">${who}</td>
       <td class="mono">${t.firstMcap ? fmtUsd(t.firstMcap) : '—'}</td>
       <td class="mono">${t.peakMcap ? fmtUsd(t.peakMcap) : '—'}${xs(t.peakX)}<div class="text-muted" style="font-size:10px">${t.peakMin != null ? 'через ' + t.peakMin + ' мин' : ''}</div></td>
