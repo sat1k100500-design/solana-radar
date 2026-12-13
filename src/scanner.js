@@ -222,6 +222,8 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
       rejectReasons.push(`LP не сожжён (${lpUnlocked.value}) — пул можно вытащить`);
     }
   }
+  const farmReason = checkRugFarmKillSwitch(mint, pair, c);
+  if (farmReason) rejectReasons.push(farmReason);
   // Hourly volume dozens of times the MCap = bots trading with themselves (live tokens stay < 5x)
   if (mcap > 0 && vol1h / mcap >= 15) {
     rejectReasons.push(`Wash-бот объем (Vol1h/MCap ${Math.round(vol1h / mcap)}x)`);
@@ -590,9 +592,51 @@ async function runMarketScan(chain = 'solana') {
 }
 
 /**
+ * Detects industrial rug-farms & micro-volume-bot tokens (e.g. Fyod7D / EGGuvX / 7ncGa8 families):
+ * 1. Micro-volume-bot: >= 2000 txns/1h with average trade size < $10 (real mid-cap tokens stay ~$30-$120+).
+ * 2. Solana curve launch with dev_buy_sol >= 15 SOL (journal backtest: 27/27 ended in RUG or ticking farm, 0 clean 2x+).
+ * 3. Serial rugger creator: same creator already has >= 2 distinct RUGs in signal_journal.
+ */
+function checkRugFarmKillSwitch(mint, pair, chain = 'solana') {
+  const c = normalizeChain(chain);
+  const tx1h = Number(pair?.txns?.h1?.buys || 0) + Number(pair?.txns?.h1?.sells || 0);
+  const vol1h = Number(pair?.volume?.h1 || 0);
+  if (tx1h >= 2000 && vol1h > 0 && (vol1h / tx1h) < 10) {
+    return `Микро-волюм-бот (${tx1h} сделок/1ч, средний чек $${(vol1h / tx1h).toFixed(1)})`;
+  }
+  if (c !== 'solana') return null;
+  try {
+    const ct = db.prepare('SELECT creator, dev_buy_sol FROM curve_tokens WHERE mint = ? LIMIT 1').get(mint);
+    let devBuy = Number(ct?.dev_buy_sol || 0);
+    if (!(devBuy > 0)) {
+      const cm = db.prepare('SELECT dev_buy_sol FROM curve_migrations WHERE mint = ? LIMIT 1').get(mint);
+      devBuy = Number(cm?.dev_buy_sol || 0);
+    }
+    if (devBuy >= 15) {
+      return `Ферма запусков: дев купил ${devBuy.toFixed(1)} SOL на кривой`;
+    }
+    const creator = ct?.creator ? String(ct.creator).trim() : '';
+    if (creator) {
+      const prevRugs = db.prepare(`
+        SELECT COUNT(DISTINCT sj.mint) AS n
+        FROM signal_journal sj
+        JOIN curve_tokens ct2 ON ct2.mint = sj.mint
+        WHERE ct2.creator = ? AND sj.mint != ?
+          AND (sj.verdict LIKE '%RUG%' OR sj.max_dd_pct <= -90)
+      `).get(creator, mint)?.n || 0;
+      if (prevRugs >= 2) {
+        return `Серийный рагер (${creator.slice(0, 6)}..: ${prevRugs} RUG в журнале)`;
+      }
+    }
+  } catch {
+    // curve_tokens / curve_migrations do not exist on GitHub Actions fallback runner
+  }
+  return null;
+}
+
+/**
  * Checks all currently ACTIVE signals on a chain against live DexScreener prices
- * and automatically demotes rugged/dead tokens (low MCap, drained liquidity, dead volume)
- * to REJECTED so they never clutter the live Radar tab (while staying in Journal stats).
+ * and automatically demotes rugged/dead/rug-farm tokens to REJECTED so they never clutter the live Radar tab.
  */
 async function pruneDeadActiveSignals(chain = 'solana') {
   const c = normalizeChain(chain);
@@ -648,12 +692,15 @@ async function pruneDeadActiveSignals(chain = 'solana') {
     const curLiq = pair ? Number(pair.liquidity?.usd || 0) : Number(row.liquidity || 0);
     const curVol1h = pair ? Number(pair.volume?.h1 || 0) : Number(row.volume_1h || 0);
     const isRug = ruggedMints.has(cleanMint) || (curLiq < 1000 && curMcap < 15000);
-    const isDead = isRug || curMcap < minLiveMcap || curLiq < minLiveLiq || curVol1h < 2500;
+    const farmReason = checkRugFarmKillSwitch(cleanMint, pair, c);
+    const isDead = isRug || Boolean(farmReason) || curMcap < minLiveMcap || curLiq < minLiveLiq || curVol1h < 2500;
 
     if (isDead) {
       const reason = isRug
         ? '💀 RUG -90% (умер после колла)'
-        : `💀 Умер (MCap $${Math.round(curMcap / 1000)}K / Liq $${Math.round(curLiq / 1000)}K / Vol1h $${Math.round(curVol1h)})`;
+        : farmReason
+          ? `🚫 ${farmReason}`
+          : `💀 Умер (MCap $${Math.round(curMcap / 1000)}K / Liq $${Math.round(curLiq / 1000)}K / Vol1h $${Math.round(curVol1h)})`;
       demoteStmt.run(curMcap, curPrice, curLiq, curVol1h, reason, now, cleanMint, c);
       demoted++;
     } else if (pair) {
