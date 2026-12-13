@@ -104,7 +104,8 @@ function toggleFavorite(mint, symbol = '', chain = 'solana') {
           devStatus: sig.dev_status,
           baseStatus: sig.base_status,
           insidersCount: sig.insiders_count,
-          liquidity: sig.liquidity
+          liquidity: sig.liquidity,
+          ageHours: sig.age_hours ?? null
         }
       });
     }

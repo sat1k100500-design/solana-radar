@@ -301,10 +301,16 @@ function formatSignalMessage(sig, liveMeta = null) {
       ? `🧠 Смарты: <b>0 держат</b> (вышли: ${sm.total})`
       : `🧠 Смарты внутри: 0`);
 
+  let sigPayload = {};
+  try { sigPayload = typeof sig.payload_json === 'string' ? JSON.parse(sig.payload_json || '{}') : (sig.payload || {}); } catch {}
+  const edgeTag = sigPayload.edgeTag || null;
+  const ddPct = Math.abs(Number(sig.drawdown_pct || 0));
   const isWf = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && sm.strongSmart;
   const headerTag = isWf
     ? '🚨 <b>WALLET-FIRST</b>'
-    : (sm.strongSmart && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>');
+    : (edgeTag && edgeTag.startsWith('🔥')
+      ? `<b>${escapeHtml(edgeTag)}</b>`
+      : (sm.strongSmart && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>'));
 
   const vol5mPart = liveMeta && Number(liveMeta.vol5m || 0) > 0 ? ` (5м: ${fmtUsd(liveMeta.vol5m)})` : '';
   const runUp = Number(liveMeta?.runUpPct || 0);
@@ -317,13 +323,20 @@ function formatSignalMessage(sig, liveMeta = null) {
       ? `⏱ Сигнал был на <b>${fmtUsd(signalMcap)}</b> → сейчас уже <b>${fmtPct(runUp)}</b>`
       : null);
   const chasePct = Math.max(runUp, prior && Number(prior.ageMin || 0) <= 360 ? priorRunUp : 0);
-  const ageMin = liveMeta?.ageMin;
+  const ageMin = Number.isFinite(liveMeta?.ageMin)
+    ? liveMeta.ageMin
+    : (Number(sig.age_hours || 0) > 0 ? Number(sig.age_hours) * 60 : NaN);
   const freshLine = Number.isFinite(ageMin) && ageMin < FRESH_POOL_MIN
     ? `🆕 ${liveMeta?.dexId === 'pumpswap' ? 'Мигрировал с pump.fun' : 'Пул создан'} <b>${fmtAgeMin(ageMin)}</b> назад — движения за минуты, высокий риск рага`
-    : null;
+    : (Number.isFinite(ageMin) && ageMin >= FRESH_POOL_MIN
+      ? `⏳ Возраст пары: <b>${fmtAgeMin(ageMin)}</b> | Откат от ATH: <b>-${ddPct.toFixed(0)}%</b>`
+      : null);
   const hint = chasePct >= CHASE_WARN_PCT
     ? `⛔ Уже ${fmtPct(chasePct)} от первого сигнала — не догонять, вход только на откате`
     : `🎯 ${buildEntryHint(sig, sm)}`;
+  const planLine = chasePct < CHASE_WARN_PCT
+    ? `💡 План: стоп <b>-40%</b>, фикс <b>50% на 2x</b> → безубыток`
+    : null;
   const lines = [
     `${headerTag} • ${chainBadge}`,
     `<b>$${escapeHtml(sig.symbol || 'TOKEN')}</b> — Score <b>${score}/100</b>`,
@@ -336,6 +349,7 @@ function formatSignalMessage(sig, liveMeta = null) {
     `📊 CVD: <b>${cvd.toFixed(0)}%</b> | Top-10: <b>${top10Text}</b> | Dev: <b>${escapeHtml(devText)}</b>`,
     smartLine,
     hint,
+    planLine,
     ``,
     `CA: <code>${escapeHtml(sig.mint)}</code>`
   ].filter((l) => l !== null);
@@ -451,12 +465,12 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     LIMIT 60
   `).all(freshCutoff);
 
+  const strictMidcap = process.env.TG_MIDCAP_STRICT !== '0';
   const signalCandidates = [];
   for (const sig of activeSignals) {
     const c = normalizeChain(sig.chain);
     const mint = normalizeAddress(sig.mint, c);
     if (!mint || isPurged(mint)) continue;
-    if (!isTgStream(sig.stream_label)) continue;
 
     const score = Number(sig.score || 0);
     const sm = getSmartMetrics(sig);
@@ -465,6 +479,8 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const liveVol1h = Number(sig.volume_1h || 0);
     const liveChg1h = Number(sig.price_change_1h || 0);
     const cvd = Number(sig.cvd_pct || 50);
+    const dd = Math.abs(Number(sig.drawdown_pct || 0));
+    const ageHours = Number(sig.age_hours || 0);
     if (liveMcap < 25000 || liveLiq < 6000 || liveVol1h < 2500) continue;
     if (liveChg1h <= -15) continue;
     if (cvd > 0 && cvd < 48) continue;
@@ -474,8 +490,29 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
       ORDER BY created_at DESC LIMIT 1
     `).get(mint, c);
     if (jEntry && Number(jEntry.entry_mcap || 0) > 0 && liveMcap <= Number(jEntry.entry_mcap) * 0.75) continue;
+
     const isWalletFirst = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && sm.strongSmart;
-    const qualifies = isWalletFirst || score >= cfg.minScore || (sm.strongSmart && score >= 58);
+    const isMultiSmart = isWalletFirst && sm.holding >= 2;
+    const isSolMaturePullback = c === 'solana' && ageHours >= 3 && dd >= 15 && dd <= 55 && liveMcap >= 100000 && liveMcap <= 650000;
+    const isBscSmartEarly = c === 'bsc' && liveMcap < 250000 && sm.holding >= 2 && sm.strongSmart;
+
+    if (!isTgStream(sig.stream_label) && !isWalletFirst && !isSolMaturePullback && !isBscSmartEarly) continue;
+
+    // Mid-Cap Edge filter (journal_path backtest):
+    // - SOL: block fresh pools (<3h: 57% instant rugs, -19.9R), near-ATH FOMO (<15% DD: -12.2R), deep bleeds (>55% DD: 70% rugs)
+    // - BSC: focus on <$250K with >=2 smart wallets holding (above $250K: 3.8% 2x, -3.9R; 0 smarts: 60% rugs)
+    if (strictMidcap) {
+      if (c === 'solana' && !isMultiSmart) {
+        if (ageHours > 0 && ageHours < 3) continue;
+        if (dd < 15 || dd > 55) continue;
+      }
+      if (c === 'bsc') {
+        if (liveMcap >= 250000) continue;
+        if (sm.holding < 2) continue;
+      }
+    }
+
+    const qualifies = isWalletFirst || isBscSmartEarly || score >= cfg.minScore || (sm.strongSmart && score >= 58);
     if (!qualifies) continue;
 
     const key = `${c}:${mint}:signal`;
@@ -489,7 +526,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
       continue;
     }
 
-    signalCandidates.push({ sig, key, chain: c, mint, sm });
+    signalCandidates.push({ sig, key, chain: c, mint, sm, isMultiSmart });
   }
 
   // Live pre-send check via DexScreener: block decaying volume, dead 5m tape, or active 5m dumps right before sending
@@ -537,6 +574,16 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
         const runUpPct = signalMcap > 0 ? ((curMcap / signalMcap) - 1) * 100 : 0;
         const createdMs = Number(pair.pairCreatedAt || 0);
         const ageMin = createdMs > 0 ? (Date.now() - createdMs) / 60000 : NaN;
+
+        // Re-verify strict mid-cap edge with live DexScreener age & MCap
+        if (strictMidcap) {
+          if (item.chain === 'solana' && !item.isMultiSmart && Number.isFinite(ageMin) && ageMin < FRESH_POOL_MIN) {
+            continue;
+          }
+          if (item.chain === 'bsc' && curMcap >= 250000) {
+            continue;
+          }
+        }
 
         item.sig = { ...item.sig, mcap: curMcap, liquidity: curLiq, volume_1h: vol1h, price_change_1h: chg1h };
         const jAgeMin = jRow ? (now - Number(jRow.created_at || 0)) / 60000 : 0;

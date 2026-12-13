@@ -311,13 +311,50 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   // 4. Price Structure (weight 15%)
   const structScore = structure.structureScore;
 
-  const compositeScore = Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round(smartScore * 0.35 + volScore * 0.25 + safetyScore * 0.25 + structScore * 0.15)
-    )
-  );
+  // 5. Data-driven Mid-Cap Edge modifier (calibrated on live journal_path SL/TP backtest):
+  //    Solana: mature pairs (>=3h) on healthy pullback (DD 15–55%) in $150k–$600k have 0% instant rugs & +31..40%/trade EV;
+  //            fresh pairs (<3h) near ATH (<15% DD) have 65% instant rugs & -21%/trade EV.
+  //    BSC:    <$250k with >=2 smart wallets has 33% 2x+ and 10% rugs; >=$250k has 3.8% 2x+.
+  let edgeDelta = 0;
+  let edgeTag = null;
+  const dd = Number(structure.drawdownPct || 0);
+  if (c === 'solana') {
+    if (ageHours > 0 && ageHours < 3 && dd < 15) {
+      edgeDelta = -16;
+      edgeTag = '⚠️ Свежак у ATH (<3ч)';
+    } else if (ageHours > 0 && ageHours < 3) {
+      edgeDelta = -8;
+      edgeTag = '⚠️ Свежая пара (<3ч)';
+    } else {
+      if (ageHours >= 3) edgeDelta += 8;
+      if (dd >= 15 && dd <= 55 && !structure.isFallingKnife) {
+        edgeDelta += 8;
+        if (mcap >= 150000 && mcap <= 600000) edgeDelta += 5;
+      } else if (dd < 15) {
+        edgeDelta -= 6;
+      } else if (dd > 55 && !structure.isReversal) {
+        edgeDelta -= 12;
+      }
+      if (ageHours >= 3 && dd >= 15 && dd <= 55 && !structure.isFallingKnife) {
+        edgeTag = mcap >= 150000 && mcap <= 600000 ? '🔥 Зрелый откат ($150–600K)' : '✅ Зрелый откат';
+      } else if (dd > 55) {
+        edgeTag = '⚠️ Глубокий слив >55%';
+      } else if (dd < 15) {
+        edgeTag = '⚠️ Около ATH';
+      }
+    }
+  } else if (c === 'bsc') {
+    if (mcap > 0 && mcap < 250000) edgeDelta += 6;
+    else if (mcap >= 250000 && smart.holdingCount < 2) edgeDelta -= 12;
+    if (smart.holdingCount >= 2) edgeDelta += 6;
+    else if (smart.holdingCount === 0) edgeDelta -= 6;
+
+    if (mcap > 0 && mcap < 250000 && smart.holdingCount >= 2) edgeTag = '🔥 BSC <$250K + смарты';
+    else if (mcap >= 250000) edgeTag = '⚠️ BSC >$250K';
+  }
+
+  const baseComposite = Math.round(smartScore * 0.35 + volScore * 0.25 + safetyScore * 0.25 + structScore * 0.15);
+  const compositeScore = Math.max(0, Math.min(100, baseComposite + edgeDelta));
 
   // Stream classification
   let stream = 'reversal';
@@ -348,6 +385,9 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
       { name: c === 'bsc' ? 'Контракт & Анти-Honeypot (25%)' : 'Холдеры & Анти-бандл (25%)', val: safetyScore, color: 'var(--chart-3)' },
       { name: 'Структура базы / Тренд (15%)', val: structScore, color: 'var(--warning)' }
     ],
+    edgeTag,
+    edgeDelta,
+    ageHours,
     sparkline: structure.sparkline,
     volWakeupRatio: structure.volWakeupRatio,
     walletsInside: smart.inside,
@@ -451,7 +491,9 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
         insidersCount: sec?.insidersCount || 0,
         buyTax: sec?.buyTax ?? null,
         sellTax: sec?.sellTax ?? null,
-        liquidity
+        liquidity,
+        ageHours,
+        edgeTag
       }
     });
   }
