@@ -115,10 +115,11 @@ function classifyPaperSetup(cand) {
   const sm = computeSmartStats(cand.smartInside || cand.walletsInside, cand.smartHoldingCount);
 
   // Common live-tape & safety guards
+  const minVol5m = c === 'bsc' ? 400 : 500;
   if (mcap < 40000 || mcap > 850000) return null;
   if (liq < 6000) return null;
   if (ch1h <= -15 || ch5m <= -8) return null;
-  if (vol5m > 0 && vol5m < 1200) return null;
+  if (vol5m > 0 && vol5m < minVol5m) return null;
   if (vol6h > 0 && vol1h < (vol6h / 6) * 0.35 && vol1h < 35000) return null;
 
   // 1. Solana Veteran Revival (14d+ old cult waking up) -> SL -30%

@@ -3723,8 +3723,8 @@ function renderPaperTrader() {
     if (metaEl) metaEl.textContent = 'ожидание публикации с ПК-раннера';
     statsEl.innerHTML = '';
     if (setupsEl) setupsEl.innerHTML = '';
-    openBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px">Бумажный трейд активируется после ближайшего цикла ПК-раннера.</td></tr>';
-    closedBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px">Закрытых сделок пока нет.</td></tr>';
+    openBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px;white-space:normal">Бумажный трейд активируется после ближайшего цикла ПК-раннера.</td></tr>';
+    closedBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px;white-space:normal">Закрытых сделок пока нет.</td></tr>';
     return;
   }
 
@@ -3773,7 +3773,7 @@ function renderPaperTrader() {
 
   const openList = p.open || [];
   if (!openList.length) {
-    openBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px">Открытых позиций пока нет — бот ждёт первый подходящий топ-сетап.</td></tr>';
+    openBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px;white-space:normal">Открытых позиций пока нет — бот ждёт первый подходящий топ-сетап.</td></tr>';
   } else {
     openBody.innerHTML = openList.map((t) => {
       const slLabel = t.tp1Hit
@@ -3794,7 +3794,7 @@ function renderPaperTrader() {
 
   const closedList = p.closed || [];
   if (!closedList.length) {
-    closedBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px">Закрытых сделок пока нет.</td></tr>';
+    closedBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px;white-space:normal">Закрытых сделок пока нет.</td></tr>';
   } else {
     closedBody.innerHTML = closedList.map((t) => `<tr>
       <td>${tokenCell(t)}</td>
