@@ -3761,11 +3761,13 @@ function renderPaperTrader() {
   }
 
   const tokenCell = (t) => {
-    const chainMeta = CHAIN_CFG[t.chain === 'bsc' ? 'bsc' : 'solana'];
+    const chainMeta = CHAIN_CFG[t.chain === 'bsc' ? 'bsc' : 'solana'] || CHAIN_CFG.solana;
     const badge = t.chain === 'bsc' ? '🟡' : '🟣';
+    const gmgnUrl = `https://gmgn.ai/${chainMeta.gmgn}/token/${encodeURIComponent(t.mint || '')}`;
+    const dexUrl = `https://dexscreener.com/${chainMeta.dex}/${encodeURIComponent(t.mint || '')}`;
     return `
-      <div>${badge} <a href="${chainMeta.gmgnToken(t.mint)}" target="_blank" rel="noopener" style="font-weight:700">$${escapeHtml(t.symbol)}</a>
-        <a href="${chainMeta.dexToken(t.mint)}" target="_blank" rel="noopener" class="text-muted" style="font-size:10px;margin-left:4px">DEX</a>
+      <div>${badge} <a href="${gmgnUrl}" target="_blank" rel="noopener" style="font-weight:700">$${escapeHtml(t.symbol)}</a>
+        <a href="${dexUrl}" target="_blank" rel="noopener" class="text-muted" style="font-size:10px;margin-left:4px">DEX</a>
       </div>
       <div class="mono text-muted" style="font-size:10px">${ago(t.openedAt)} • Score ${t.score}</div>
     `;
@@ -3808,7 +3810,7 @@ function renderPaperTrader() {
 }
 
 function renderJournal() {
-  renderPaperTrader();
+  try { renderPaperTrader(); } catch (e) { console.error('renderPaperTrader:', e); }
   const meta = CHAIN_CFG[activeChain];
   const j = STATE.journal || { total: 0, hit2xPct: 0, hit3xPct: 0, rugCount: 0, rugPct: 0, streamStats: [], factorStats: [], entries: [], favoriteMints: [] };
   const rugCount = j.rugCount != null ? j.rugCount : (j.entries || []).filter(isRugEntryBrowser).length;
