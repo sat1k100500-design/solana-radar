@@ -313,12 +313,24 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
 
   // 5. Data-driven Mid-Cap Edge modifier (calibrated on live journal_path SL/TP backtest):
   //    Solana: mature pairs (>=3h) on healthy pullback (DD 15–55%) in $150k–$600k have 0% instant rugs & +31..40%/trade EV;
-  //            fresh pairs (<3h) near ATH (<15% DD) have 65% instant rugs & -21%/trade EV.
+  //            veteran revivals (>=14d old cults regaining volume / higher lows, e.g. Punch 17.5x, PENGUIN 3.5x) have 0% rugs
+  //            and shallow ~-22% median drawdown; fresh pairs (<3h) near ATH (<15% DD) have 65% instant rugs & -21%/trade EV.
   //    BSC:    <$250k with >=2 smart wallets has 33% 2x+ and 10% rugs; >=$250k has 3.8% 2x+.
   let edgeDelta = 0;
   let edgeTag = null;
+  let isVeteranRevival = false;
   const dd = Number(structure.drawdownPct || 0);
+  const volSpike24h = vol24h > 0 ? vol1h / (vol24h / 24) : 0;
   if (c === 'solana') {
+    const hasRevivalMomentum = structure.isStaircase
+      || Number(structure.volWakeupRatio || 0) >= 0.85
+      || (volSpike24h >= 2.0 && vol1h >= 12000);
+    isVeteranRevival = ageHours >= 14 * 24
+      && mcap >= 100000 && mcap <= 850000
+      && !structure.isFallingKnife
+      && ((dd >= 15 && dd <= 55) || (structure.isStaircase && dd <= 55))
+      && hasRevivalMomentum;
+
     if (ageHours > 0 && ageHours < 3 && dd < 15) {
       edgeDelta = -16;
       edgeTag = '⚠️ Свежак у ATH (<3ч)';
@@ -330,12 +342,18 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
       if (dd >= 15 && dd <= 55 && !structure.isFallingKnife) {
         edgeDelta += 8;
         if (mcap >= 150000 && mcap <= 600000) edgeDelta += 5;
-      } else if (dd < 15) {
+      } else if (dd < 15 && !isVeteranRevival) {
         edgeDelta -= 6;
       } else if (dd > 55 && !structure.isReversal) {
         edgeDelta -= 12;
       }
-      if (ageHours >= 3 && dd >= 15 && dd <= 55 && !structure.isFallingKnife) {
+      if (isVeteranRevival) {
+        edgeDelta += 6;
+        const ageDays = Math.round(ageHours / 24);
+        const wakeMult = Math.max(Number(structure.volWakeupRatio || 0), volSpike24h);
+        const wakeTxt = wakeMult >= 1.2 ? ` • объём ×${wakeMult.toFixed(1)}` : '';
+        edgeTag = `🧟 Воскрешение (${ageDays}д${wakeTxt})`;
+      } else if (ageHours >= 3 && dd >= 15 && dd <= 55 && !structure.isFallingKnife) {
         edgeTag = mcap >= 150000 && mcap <= 600000 ? '🔥 Зрелый откат ($150–600K)' : '✅ Зрелый откат';
       } else if (dd > 55) {
         edgeTag = '⚠️ Глубокий слив >55%';
@@ -376,6 +394,10 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     streamLabel = 'Mid-Cap Pulse';
   }
 
+  const baseStatusDisplay = isVeteranRevival
+    ? `${structure.baseStatus} • 🧟 ${Math.round(ageHours / 24)}д`
+    : structure.baseStatus;
+
   const status = rejectReasons.length ? 'REJECTED' : 'ACTIVE';
   const payload = {
     chain: c,
@@ -387,6 +409,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     ],
     edgeTag,
     edgeDelta,
+    isVeteranRevival,
     ageHours,
     sparkline: structure.sparkline,
     volWakeupRatio: structure.volWakeupRatio,
@@ -466,7 +489,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     priceUsd, ch1h, ch6h, ageHours,
     tradeFlow.cvdPct, tradeFlow.uniqueBuyers, tradeFlow.uniqueSellers, tradeFlow.avgBuyUsd, tradeFlow.washFilteredCount,
     sec?.top10Pct ?? -1, totalHolders, holdersDelta, sec?.devStatus || 'Unknown', sec?.insidersCount || 0, sec?.scoreNorm ?? -1,
-    structure.baseStatus, smart.trackedCount, smart.summary, status, rejectReasons.join('; ') || null, JSON.stringify(payload),
+    baseStatusDisplay, smart.trackedCount, smart.summary, status, rejectReasons.join('; ') || null, JSON.stringify(payload),
     now, now, c
   );
 
@@ -487,13 +510,14 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
         uniqueBuyers: tradeFlow.uniqueBuyers,
         top10Pct: sec?.top10Pct ?? -1,
         devStatus: sec?.devStatus || 'Unknown',
-        baseStatus: structure.baseStatus,
+        baseStatus: baseStatusDisplay,
         insidersCount: sec?.insidersCount || 0,
         buyTax: sec?.buyTax ?? null,
         sellTax: sec?.sellTax ?? null,
         liquidity,
         ageHours,
-        edgeTag
+        edgeTag,
+        isVeteranRevival
       }
     });
   }

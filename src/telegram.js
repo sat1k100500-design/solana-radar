@@ -62,6 +62,7 @@ function fmtAgeMin(min) {
   const m = Math.max(0, Math.round(Number(min || 0)));
   if (m < 60) return `${m} мин`;
   const h = Math.floor(m / 60);
+  if (h >= 48) return `${Math.round(h / 24)}д`;
   const rest = m % 60;
   return rest ? `${h}ч ${rest}м` : `${h}ч`;
 }
@@ -304,11 +305,12 @@ function formatSignalMessage(sig, liveMeta = null) {
   let sigPayload = {};
   try { sigPayload = typeof sig.payload_json === 'string' ? JSON.parse(sig.payload_json || '{}') : (sig.payload || {}); } catch {}
   const edgeTag = sigPayload.edgeTag || null;
+  const isRevival = Boolean(sigPayload.isVeteranRevival) || (edgeTag && edgeTag.startsWith('🧟'));
   const ddPct = Math.abs(Number(sig.drawdown_pct || 0));
   const isWf = (sig.stream === 'wallet' || sig.stream === 'wallet_first') && sm.strongSmart;
   const headerTag = isWf
     ? '🚨 <b>WALLET-FIRST</b>'
-    : (edgeTag && edgeTag.startsWith('🔥')
+    : (edgeTag && (edgeTag.startsWith('🧟') || edgeTag.startsWith('🔥'))
       ? `<b>${escapeHtml(edgeTag)}</b>`
       : (sm.strongSmart && score >= 75 ? '🔥 <b>TOP A+ СИГНАЛ</b>' : '📡 <b>НОВЫЙ СИГНАЛ</b>'));
 
@@ -335,7 +337,9 @@ function formatSignalMessage(sig, liveMeta = null) {
     ? `⛔ Уже ${fmtPct(chasePct)} от первого сигнала — не догонять, вход только на откате`
     : `🎯 ${buildEntryHint(sig, sm)}`;
   const planLine = chasePct < CHASE_WARN_PCT
-    ? `💡 План: стоп <b>-40%</b>, фикс <b>50% на 2x</b> → безубыток`
+    ? (isRevival
+      ? `💡 Старая монета (тихий набор): стоп <b>-30%</b>, фикс <b>50% на 2x</b>, остаток на иксы`
+      : `💡 План: стоп <b>-40%</b>, фикс <b>50% на 2x</b> → безубыток`)
     : null;
   const lines = [
     `${headerTag} • ${chainBadge}`,
@@ -481,9 +485,19 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const cvd = Number(sig.cvd_pct || 50);
     const dd = Math.abs(Number(sig.drawdown_pct || 0));
     const ageHours = Number(sig.age_hours || 0);
+    let sigPayload = {};
+    try { sigPayload = typeof sig.payload_json === 'string' ? JSON.parse(sig.payload_json || '{}') : {}; } catch {}
+
+    const isVeteranRevival = c === 'solana' && ageHours >= 14 * 24 && liveMcap >= 100000 && liveMcap <= 850000 && dd <= 55 && (
+      Boolean(sigPayload.isVeteranRevival)
+      || (dd >= 15 && (sig.stream_label === 'Восходящий тренд' || Number(sigPayload.volWakeupRatio || 0) >= 0.85))
+    );
+
     if (liveMcap < 25000 || liveLiq < 6000 || liveVol1h < 2500) continue;
     if (liveChg1h <= -15) continue;
-    if (cvd > 0 && cvd < 48) continue;
+    // Veteran revivals (14d+ old cults) often show CVD 40–47% during quiet accumulation as old bagholders sell into bids (e.g. Punch 42.7%, hacked 43.1%)
+    const minCvd = isVeteranRevival ? 40 : 48;
+    if (cvd > 0 && cvd < minCvd) continue;
     const jEntry = db.prepare(`
       SELECT entry_mcap FROM signal_journal
       WHERE mint = ? AND COALESCE(chain, 'solana') = ?
@@ -496,7 +510,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     const isSolMaturePullback = c === 'solana' && ageHours >= 3 && dd >= 15 && dd <= 55 && liveMcap >= 100000 && liveMcap <= 650000;
     const isBscSmartEarly = c === 'bsc' && liveMcap < 250000 && sm.holding >= 2 && sm.strongSmart;
 
-    if (!isTgStream(sig.stream_label) && !isWalletFirst && !isSolMaturePullback && !isBscSmartEarly) continue;
+    if (!isTgStream(sig.stream_label) && !isWalletFirst && !isSolMaturePullback && !isVeteranRevival && !isBscSmartEarly) continue;
 
     // Mid-Cap Edge filter (journal_path backtest):
     // - SOL: block fresh pools (<3h: 57% instant rugs, -19.9R), near-ATH FOMO (<15% DD: -12.2R), deep bleeds (>55% DD: 70% rugs)
@@ -504,7 +518,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     if (strictMidcap) {
       if (c === 'solana' && !isMultiSmart) {
         if (ageHours > 0 && ageHours < 3) continue;
-        if (dd < 15 || dd > 55) continue;
+        if (!isVeteranRevival && (dd < 15 || dd > 55)) continue;
       }
       if (c === 'bsc') {
         if (liveMcap >= 250000) continue;
@@ -512,7 +526,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
       }
     }
 
-    const qualifies = isWalletFirst || isBscSmartEarly || score >= cfg.minScore || (sm.strongSmart && score >= 58);
+    const qualifies = isWalletFirst || isBscSmartEarly || (isVeteranRevival && score >= 65) || score >= cfg.minScore || (sm.strongSmart && score >= 58);
     if (!qualifies) continue;
 
     const key = `${c}:${mint}:signal`;
