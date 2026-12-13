@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Smart-wallet hunt on free RPC (statistics only: nothing here touches the active wallet base, scoring or Telegram).
+ * Smart-wallet hunt on free RPC — promotes clean Tier S/A wallets into the active Solana `wallets` base.
  *
  * Why (2026-12-12): the Helius audit sees only the last 200 txs of a wallet (2–3 days for an active trader, often
  * 1–3 closed tokens) and runs ~25 times a day on the free budget, so of 824 audited non-bots 119 made 5+ SOL but
@@ -11,8 +11,8 @@
  *    journal signals ≥3x, migrations ≥5x. A wallet early in several winners is the best lead.
  * 2. Audit: last 1000–2000 signatures, the newest 400 successful txs parsed from raw balances (no Helius),
  *    judged by the very same rules as the Helius audit (walletEngine.summarizeWalletTrades / classifyWallet).
- * 3. Forward check: proposed S/A are re-audited every 24h; trades on tokens first bought after the first audit
- *    are out-of-sample proof that the wallet keeps making money.
+ * 3. Active sync & forward check: clean S/A wallets are synced into `wallets` (source='hunt', respecting manual
+ *    overrides, existing bans, and smartTrack forward-demotion blocks) and re-audited every 24h on 400 txs.
  */
 
 const { db, addLog } = require('./db');
@@ -298,7 +298,132 @@ async function auditFree(address) {
     s.tradeCount, Number(s.spanHours.toFixed(1)), s.tradesPerDay, s.closedCount, s.wins, s.winrate, s.medianX,
     Number(s.realizedPnlSol.toFixed(2)), s.avgBetSol, s.avgHoldMin, s.staleOpenCount, s.mints,
     fwd ? fwd.closedCount : null, fwd ? fwd.wins : null, fwd ? Number(fwd.realizedPnlSol.toFixed(2)) : null);
-  return { address, ...cls, closed: s.closedCount, pnl: s.realizedPnlSol };
+  const synced = syncHuntWalletToActive(address, s, cls, now);
+  return { address, ...cls, closed: s.closedCount, pnl: s.realizedPnlSol, synced };
+}
+
+/**
+ * Syncs a free-RPC 400-tx Wallet Hunt result into the active Solana `wallets` table:
+ * - Promotes clean Tier S / A wallets (source = 'hunt', audited_at = now) so Wallet-First live tracking uses them.
+ * - Never overrides manual wallets (is_manual = 1), never unbans banned wallets, and respects smartTrack fwd_block_until.
+ * - On 24h re-audit, if a previously hunt-promoted wallet degrades to WATCH or BANNED, syncs that demotion/ban back.
+ */
+function syncHuntWalletToActive(address, s, cls, auditTs = Date.now()) {
+  const now = Date.now();
+  const existing = db.prepare(
+    'SELECT address, tier, source, is_manual, is_banned, fwd_block_until FROM wallets WHERE address = ?'
+  ).get(address);
+
+  if (existing?.is_manual === 1) return 'skip_manual';
+  if (existing?.is_banned === 1) return 'skip_banned';
+
+  const short = `${address.slice(0, 4)}..${address.slice(-4)}`;
+  const pnlSol = Number((s.realizedPnlSol || 0).toFixed(2));
+  const tokensHit = Math.max(0, Number(s.mints || 0));
+
+  if (!cls.isBanned && (cls.tier === 'S' || cls.tier === 'A')) {
+    if (Number(existing?.fwd_block_until || 0) > now) return 'skip_fwd_block';
+    let lastSymbol = '';
+    try {
+      const cand = db.prepare('SELECT tokens FROM wallet_cands WHERE address = ?').get(address);
+      const arr = cand?.tokens ? JSON.parse(cand.tokens) : [];
+      if (Array.isArray(arr) && arr.length) lastSymbol = String(arr[0] || '').slice(0, 24);
+    } catch { /* optional */ }
+
+    db.prepare(`
+      INSERT INTO wallets (
+        address, label, role, tier, source, winrate, median_x, avg_hold_min,
+        avg_bet_sol, trades_per_day, pnl_sol, score, is_banned, ban_reason,
+        tokens_hit, last_token_symbol, audited_at, last_seen_at, created_at, chain
+      ) VALUES (?, ?, ?, ?, 'hunt', ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, 'solana')
+      ON CONFLICT(address) DO UPDATE SET
+        role = CASE WHEN wallets.is_manual = 1 THEN wallets.role ELSE excluded.role END,
+        tier = CASE WHEN wallets.is_manual = 1 THEN wallets.tier ELSE excluded.tier END,
+        source = CASE WHEN wallets.is_manual = 1 THEN wallets.source ELSE 'hunt' END,
+        winrate = excluded.winrate,
+        median_x = excluded.median_x,
+        avg_hold_min = excluded.avg_hold_min,
+        avg_bet_sol = excluded.avg_bet_sol,
+        trades_per_day = excluded.trades_per_day,
+        pnl_sol = excluded.pnl_sol,
+        score = excluded.score,
+        tokens_hit = MAX(COALESCE(wallets.tokens_hit, 0), excluded.tokens_hit),
+        last_token_symbol = COALESCE(NULLIF(wallets.last_token_symbol, ''), excluded.last_token_symbol),
+        is_banned = 0,
+        ban_reason = NULL,
+        audited_at = MAX(COALESCE(wallets.audited_at, 0), excluded.audited_at),
+        last_seen_at = MAX(COALESCE(wallets.last_seen_at, 0), excluded.last_seen_at),
+        chain = COALESCE(wallets.chain, 'solana')
+    `).run(
+      address, `Smart ${short}`, cls.role, cls.tier,
+      s.winrate || 0, s.medianX || 1, s.avgHoldMin || 0,
+      s.avgBetSol || 0, s.tradesPerDay || 0, pnlSol, cls.score || 0,
+      tokensHit, lastSymbol, auditTs, now, now
+    );
+
+    const wasActive = existing && ['S', 'A', 'CEX'].includes(existing.tier);
+    if (!wasActive) {
+      addLog('wallets', `[SOL] Охота на смартов: добавлен Tier ${cls.tier} (${cls.role}) ${short} • WR ${s.winrate}%, ${s.medianX}x, +${pnlSol.toFixed(1)} SOL`);
+      return 'promoted';
+    }
+    return 'updated';
+  }
+
+  // Only demote/ban in `wallets` if this wallet was promoted by Wallet Hunt (never touch Helius/manual rows on WATCH)
+  if (existing && existing.source === 'hunt') {
+    if (cls.isBanned || cls.tier === 'BANNED') {
+      db.prepare(`
+        UPDATE wallets SET tier = 'BANNED', role = ?, is_banned = 1, ban_reason = ?, score = 0, audited_at = ?
+        WHERE address = ? AND is_manual = 0
+      `).run(cls.role, cls.banReason || 'Hunt re-audit ban', auditTs, address);
+      addLog('wallets', `[SOL] Охота на смартов: забанен при перепроверке ${short} (${cls.banReason || 'bot'})`, 'warn');
+      return 'banned';
+    }
+    if (['S', 'A'].includes(existing.tier)) {
+      db.prepare(`
+        UPDATE wallets SET tier = 'WATCH', role = ?, score = ?, winrate = ?, median_x = ?,
+          avg_hold_min = ?, avg_bet_sol = ?, trades_per_day = ?, pnl_sol = ?, audited_at = ?
+        WHERE address = ? AND is_manual = 0
+      `).run(
+        cls.role, cls.score || 0, s.winrate || 0, s.medianX || 1,
+        s.avgHoldMin || 0, s.avgBetSol || 0, s.tradesPerDay || 0, pnlSol, auditTs, address
+      );
+      addLog('wallets', `[SOL] Охота на смартов: понижен до WATCH ${short} (WR ${s.winrate}%, PnL ${pnlSol.toFixed(1)} SOL)`);
+      return 'demoted';
+    }
+  }
+  return 'noop';
+}
+
+/** Re-applies current classifyWallet() rules to stored free-RPC audits and syncs qualifying S/A wallets into `wallets`. */
+function reclassifyAndSyncHuntWallets() {
+  const rows = db.prepare(`SELECT * FROM wallet_free_audit WHERE tier != 'ERR' AND banned = 0`).all();
+  const updAudit = db.prepare(`UPDATE wallet_free_audit SET tier = ?, role = ?, banned = ?, ban_reason = ?, score = ? WHERE address = ?`);
+  let reclassified = 0;
+  let promoted = 0;
+  for (const r of rows) {
+    const s = {
+      tradeCount: Number(r.swaps || 0),
+      spanHours: Number(r.span_h || 0),
+      tradesPerDay: Number(r.trades_per_day || 0),
+      avgHoldMin: Number(r.avg_hold_min || 0),
+      holdCount: Number(r.avg_hold_min || 0) > 0 ? Number(r.closed || 0) : 0,
+      avgBetSol: Number(r.avg_bet_sol || 0),
+      winrate: Number(r.winrate || 0),
+      medianX: Number(r.median_x || 0),
+      realizedPnlSol: Number(r.pnl_sol || 0),
+      closedCount: Number(r.closed || 0),
+      mints: Number(r.mints || 0)
+    };
+    const cls = classifyWallet(s);
+    if (cls.tier !== r.tier || cls.role !== r.role || cls.isBanned !== r.banned || cls.score !== r.score) {
+      updAudit.run(cls.tier, cls.role, cls.isBanned, cls.banReason, cls.score, r.address);
+      reclassified++;
+    }
+    const res = syncHuntWalletToActive(r.address, s, cls, r.audited_at || Date.now());
+    if (res === 'promoted') promoted++;
+  }
+  return { checked: rows.length, reclassified, promoted };
 }
 
 function nextAuditTarget() {
@@ -367,6 +492,7 @@ function startWalletHarvest() {
   stopped = false;
   st.startedAt = Date.now();
   try { repairPublicNodeTruncation(); } catch (e) { st.lastErr = String(e?.message || e); }
+  try { reclassifyAndSyncHuntWallets(); } catch (e) { st.lastErr = String(e?.message || e); }
   try { seedFromHelius(); } catch (e) { st.lastErr = String(e?.message || e); }
   try { seedManual(); } catch (e) { st.lastErr = String(e?.message || e); }
   const loop = async () => {
@@ -425,4 +551,4 @@ function getWalletHuntSnapshot() {
   };
 }
 
-module.exports = { startWalletHarvest, stopWalletHarvest, getWalletHuntSnapshot, auditFree, harvestToken, pendingWinners, rawTxToTrade, nextAuditTarget, step, _state: st };
+module.exports = { startWalletHarvest, stopWalletHarvest, getWalletHuntSnapshot, auditFree, syncHuntWalletToActive, reclassifyAndSyncHuntWallets, harvestToken, pendingWinners, rawTxToTrade, nextAuditTarget, step, _state: st };

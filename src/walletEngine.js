@@ -609,6 +609,13 @@ function classifyWallet(s, cexName = null) {
   ) {
     tier = 'A';
     role = realizedPnlSol >= 10 ? 'Asymmetric Pro' : 'Accumulator';
+  } else if (
+    tradesPerDay <= 150 && closedCount >= 6 && winrate >= 25 && medianX >= 1.8 &&
+    avgBetSol >= 0.5 && realizedPnlSol >= 10 && avgHoldMin >= 15
+  ) {
+    // Memecoin traders who cut many small losers (WR 25–34%) and ride big winners (medianX >= 1.8x, PnL >= 10 SOL)
+    tier = 'A';
+    role = 'Asymmetric Pro';
   }
   const score = isBanned ? 0 : Math.min(100, Math.round(winrate * 0.65 + Math.min(35, medianX * 11)));
   return { tier, role, isBanned, banReason, score };
@@ -770,7 +777,7 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
     lastHeliusDiscoveryAt = Date.now();
     const staleCutoff = Date.now() - 24 * 3600 * 1000;
     const auditedSet = new Set(
-      db.prepare("SELECT address FROM wallets WHERE COALESCE(chain, 'solana') = 'solana' AND (is_banned = 1 OR audited_at >= ?)")
+      db.prepare("SELECT address FROM wallets WHERE COALESCE(chain, 'solana') = 'solana' AND (is_banned = 1 OR audited_at >= ? OR COALESCE(source, '') = 'hunt')")
         .all(staleCutoff)
         .map((r) => r.address)
     );
@@ -814,11 +821,13 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
     }
 
     // 2. Prioritize stale (>24h) Tier S / A / CEX wallets for guaranteed daily PnL re-audit
+    //    (skip source='hunt': walletHarvest already re-audits them every 24h on 400 txs instead of Helius's 200)
     const staleTierSlots = Math.min(3, Math.max(1, Math.floor(maxHeliusAudits * 0.3)));
     const staleTierWallets = db.prepare(`
       SELECT address, tier FROM wallets
       WHERE COALESCE(chain, 'solana') = 'solana'
         AND is_banned = 0
+        AND COALESCE(source, '') != 'hunt'
         AND tier IN ('S', 'A', 'CEX')
         AND (audited_at IS NULL OR audited_at < ?)
       ORDER BY COALESCE(audited_at, 0) ASC, score DESC
@@ -829,7 +838,7 @@ async function runWalletDiscovery(chain = 'solana', options = {}) {
     // 3. Fallback to existing unaudited wallets in DB (manual imports always audited first!)
     const dbCandidates = db.prepare(`
       SELECT address FROM wallets
-      WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND (audited_at IS NULL OR audited_at < ?)
+      WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND COALESCE(source, '') != 'hunt' AND (audited_at IS NULL OR audited_at < ?)
       ORDER BY is_manual DESC, tokens_hit DESC, total_buy_usd DESC
       LIMIT ?
     `).all(staleCutoff, maxHeliusAudits);
