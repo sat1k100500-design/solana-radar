@@ -230,10 +230,17 @@ async function updateJournalOutcomes(chainFilter = null) {
       let peakMcap = Math.max(Number(row.peak_mcap || entry), isDrainedPool ? 0 : curMcap);
       let minMcap = isDrainedPool ? 0 : Math.min(Number(row.min_mcap || entry), curMcap);
 
-      // Reconstruct true post-call high/low from OHLCV candles (catches spikes between polls)
+      // Reconstruct true post-call high/low from OHLCV candles (catches spikes between polls).
+      // On localRunner, journal_path already samples live prices every ~2-3 min, so only check
+      // OHLCV for recent (<12h) non-rugged rows (cap 6/chain) to avoid 4-min GeckoTerminal 429 stalls.
+      const isLocalRunner = process.env.RADAR_RUNNER === 'local';
+      const maxOhlcvChecks = isLocalRunner ? 6 : 20;
+      const alreadyRug = String(row.verdict || '').includes('RUG') || Number(row.max_dd_pct || 0) <= -90;
       const ageMs = Math.max(0, now - Number(row.created_at || now));
       const poolAddr = pair?.pairAddress || poolLookupStmt.get(cleanMint, c)?.pool_address || null;
-      if (!isDrainedPool && poolAddr && ageMs >= 60_000 && ohlcvChecked < 20) {
+      const needsOhlcv = !isDrainedPool && poolAddr && ageMs >= 60_000 && ohlcvChecked < maxOhlcvChecks
+        && (!isLocalRunner || (!alreadyRug && ageMs <= 12 * 3600 * 1000));
+      if (needsOhlcv) {
         ohlcvChecked++;
         const aggregate = ageMs <= 8 * 3600 * 1000 ? 5 : 15;
         const limit = aggregate === 5 ? 100 : 200;

@@ -16,6 +16,7 @@ const {
 
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 let lastHeliusDiscoveryAt = 0; // Helius discovery/audit block runs at most every HELIUS_DISCOVERY_MIN
+let lastPruneAt = 0; // periodic TTL pruning for wallet_trades / token_snapshots
 const lastSigByWallet = new Map(); // newest seen signature per smart wallet (skip history fetch when unchanged)
 
 /**
@@ -127,32 +128,39 @@ function recordOrganicTrades(tokenMeta, analyzed, chain = 'solana') {
   `);
 
   const now = Date.now();
-  for (const botAddr of analyzed.hftWallets) {
-    const cleanBot = normalizeAddress(botAddr, c);
-    banBot.run(cleanBot, `Bot ${cleanBot.slice(0, 6)}..${cleanBot.slice(-4)}`, 'HFT/Volume bot (>=25 swaps/window)', now, now, c);
-  }
-
   let saved = 0;
-  for (const t of analyzed.organicTrades) {
-    if (t.volumeUsd < 75) continue;
-    const cleanWallet = normalizeAddress(t.wallet, c);
-    const nativeEst = Number((t.volumeUsd / meta.approxNativeUsd).toFixed(3));
-    const res = insertTrade.run(
-      cleanWallet,
-      normalizeAddress(mint, c),
-      symbol || '',
-      normalizeAddress(poolAddress || '', c),
-      t.kind,
-      Number(t.volumeUsd.toFixed(2)),
-      nativeEst,
-      t.priceUsd || 0,
-      mcap || 0,
-      t.blockNumber || 0,
-      t.txHash || `${cleanWallet}:${t.blockNumber}:${t.kind}:${Math.round(t.volumeUsd)}`,
-      t.ts || now,
-      c
-    );
-    if (res.changes > 0) saved++;
+  db.exec('BEGIN');
+  try {
+    for (const botAddr of analyzed.hftWallets) {
+      const cleanBot = normalizeAddress(botAddr, c);
+      banBot.run(cleanBot, `Bot ${cleanBot.slice(0, 6)}..${cleanBot.slice(-4)}`, 'HFT/Volume bot (>=25 swaps/window)', now, now, c);
+    }
+
+    for (const t of analyzed.organicTrades) {
+      if (t.volumeUsd < 75) continue;
+      const cleanWallet = normalizeAddress(t.wallet, c);
+      const nativeEst = Number((t.volumeUsd / meta.approxNativeUsd).toFixed(3));
+      const res = insertTrade.run(
+        cleanWallet,
+        normalizeAddress(mint, c),
+        symbol || '',
+        normalizeAddress(poolAddress || '', c),
+        t.kind,
+        Number(t.volumeUsd.toFixed(2)),
+        nativeEst,
+        t.priceUsd || 0,
+        mcap || 0,
+        t.blockNumber || 0,
+        t.txHash || `${cleanWallet}:${t.blockNumber}:${t.kind}:${Math.round(t.volumeUsd)}`,
+        t.ts || now,
+        c
+      );
+      if (res.changes > 0) saved++;
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
   }
   return saved;
 }
@@ -166,7 +174,19 @@ function recordOrganicTrades(tokenMeta, analyzed, chain = 'solana') {
 function recalculateKeylessWallets(chain = 'solana') {
   const c = normalizeChain(chain);
   const meta = CHAIN_META[c];
-  const cutoff = Date.now() - 14 * 24 * 3600 * 1000;
+  const now = Date.now();
+
+  // Periodic housekeeping (once/hour): cap unbounded growth of wallet_trades (21d) and token_snapshots (14d)
+  if (now - lastPruneAt >= 3600_000) {
+    lastPruneAt = now;
+    try {
+      db.prepare('DELETE FROM wallet_trades WHERE ts < ?').run(now - 21 * 24 * 3600 * 1000);
+      db.prepare('DELETE FROM token_snapshots WHERE ts < ?').run(now - 14 * 24 * 3600 * 1000);
+    } catch {}
+  }
+
+  const cutoff = now - 14 * 24 * 3600 * 1000;
+  // Use direct wt.chain = ? (hits idx_wt_chain_ts) and avoid correlated subqueries per wallet
   const rows = db.prepare(`
     SELECT
       wt.wallet,
@@ -176,16 +196,27 @@ function recalculateKeylessWallets(chain = 'solana') {
       SUM(CASE WHEN wt.kind = 'buy' THEN 1 ELSE 0 END) AS buy_cnt,
       SUM(CASE WHEN wt.kind = 'sell' THEN 1 ELSE 0 END) AS sell_cnt,
       AVG(CASE WHEN wt.kind = 'buy' THEN wt.usd_value END) AS avg_buy_usd,
-      MAX(wt.ts) AS last_ts,
-      (SELECT symbol FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND COALESCE(w2.chain, 'solana') = ? AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_sym,
-      (SELECT mint FROM wallet_trades w2 WHERE w2.wallet = wt.wallet AND COALESCE(w2.chain, 'solana') = ? AND w2.kind = 'buy' ORDER BY w2.ts DESC LIMIT 1) AS last_mint
+      MAX(wt.ts) AS last_ts
     FROM wallet_trades wt
-    WHERE wt.ts >= ? AND COALESCE(wt.chain, 'solana') = ?
+    WHERE wt.chain = ? AND wt.ts >= ?
     GROUP BY wt.wallet
     HAVING buy_cnt >= 1 AND total_buy_usd >= 250
     ORDER BY tokens_hit DESC, total_buy_usd DESC
     LIMIT 350
-  `).all(c, c, cutoff, c);
+  `).all(c, cutoff);
+
+  // Unary +chain prevents SQLite from choosing idx_wt_chain_ts over the much more selective idx_wt_wallet_ts
+  const lastBuyStmt = db.prepare(`
+    SELECT symbol, mint FROM wallet_trades
+    WHERE wallet = ? AND +chain = ? AND kind = 'buy'
+    ORDER BY ts DESC LIMIT 1
+  `);
+  const walletBuysStmt = db.prepare(`
+    SELECT mint, MIN(mcap_at_trade) AS min_entry_mcap, SUM(usd_value) AS buy_usd
+    FROM wallet_trades
+    WHERE wallet = ? AND ts >= ? AND +chain = ? AND kind = 'buy'
+    GROUP BY mint
+  `);
 
   // Load journal outcomes for this chain to score wallets by actual 2x+/3x+/RUG performance
   const journalRows = db.prepare(`
@@ -206,19 +237,6 @@ function recalculateKeylessWallets(chain = 'solana') {
     if (!prev || Number(jr.peak_mcap || 0) > Number(prev.peak_mcap || 0)) {
       journalByMint.set(m, jr);
     }
-  }
-
-  // Earliest buy per (wallet, mint) so we know at what MCap the wallet entered
-  const buyRows = db.prepare(`
-    SELECT wallet, mint, MIN(mcap_at_trade) AS min_entry_mcap, SUM(usd_value) AS buy_usd
-    FROM wallet_trades
-    WHERE ts >= ? AND COALESCE(chain, 'solana') = ? AND kind = 'buy'
-    GROUP BY wallet, mint
-  `).all(c ? cutoff : cutoff, c);
-  const buysByWallet = new Map();
-  for (const br of buyRows) {
-    if (!buysByWallet.has(br.wallet)) buysByWallet.set(br.wallet, []);
-    buysByWallet.get(br.wallet).push(br);
   }
 
   const upsert = db.prepare(`
@@ -248,137 +266,8 @@ function recalculateKeylessWallets(chain = 'solana') {
       END
   `);
 
-  const now = Date.now();
   let promoted = 0;
   const processedSet = new Set();
-
-  for (const r of rows) {
-    processedSet.add(r.wallet);
-    const avgBuy = Number(r.avg_buy_usd || 0);
-    const avgBetNative = Number((avgBuy / meta.approxNativeUsd).toFixed(2));
-    const tokensHit = Number(r.tokens_hit || 0);
-    const totalBuy = Number(r.total_buy_usd || 0);
-    const totalSell = Number(r.total_sell_usd || 0);
-
-    // Evaluate outcome attribution across all journal-tracked clean tokens this wallet bought
-    const wBuys = buysByWallet.get(r.wallet) || [];
-    let trackedCount = 0;
-    let hits2x = 0;
-    let hits3x = 0;
-    let rugs = 0;
-    const peakXs = [];
-
-    for (const b of wBuys) {
-      const jr = journalByMint.get(normalizeAddress(b.mint, c));
-      if (!jr) continue;
-      const refEntry = Number(b.min_entry_mcap || 0) > 0 ? Number(b.min_entry_mcap) : Number(jr.entry_mcap || 0);
-      const peak = Number(jr.peak_mcap || refEntry || 0);
-      if (!(refEntry > 0)) continue;
-
-      trackedCount++;
-      const isRug = String(jr.verdict || '').includes('RUG') || Number(jr.max_dd_pct || 0) <= -90;
-      if (isRug) {
-        // Never reward buying a token that rugged -90% (protects against Liq=0 phantom spikes)
-        rugs++;
-        peakXs.push(0.1);
-        continue;
-      }
-      const achievedX = Math.max(1, peak / refEntry);
-      peakXs.push(achievedX);
-      if (achievedX >= 3.0) { hits3x++; hits2x++; }
-      else if (achievedX >= 2.0) { hits2x++; }
-    }
-
-    const winrate = trackedCount > 0 ? Number(((hits2x / trackedCount) * 100).toFixed(0)) : null;
-    const sortedXs = [...peakXs].sort((a, b) => a - b);
-    const medianX = sortedXs.length ? Number(sortedXs[Math.floor(sortedXs.length / 2)].toFixed(2)) : null;
-
-    let tier = 'WATCH';
-    let role = hits2x >= 1
-      ? `Early ${hits3x >= 1 ? '3x+' : '2x+'} Watch`
-      : tokensHit >= 2 ? 'Multi-Token Watch' : 'Mid-Cap Buyer';
-
-    if (c === 'bsc') {
-      // Stricter keyless rules on BSC (no Helius realized-PnL audit available)
-      if (hits2x >= 2 && (winrate ?? 0) >= 60 && hits2x > rugs && avgBuy >= 250 && totalBuy >= 2000) {
-        tier = 'S';
-        role = `Proven ${hits2x}×2x+`;
-        promoted++;
-      } else if (tokensHit >= 3 && hits2x >= 1 && totalBuy >= 2500 && avgBuy >= 350 && totalBuy >= totalSell && rugs === 0) {
-        tier = 'A';
-        role = `Multi-Token ${hits3x >= 1 ? '3x+' : '2x+'}`;
-        promoted++;
-      } else if (hits3x >= 1 && totalBuy >= 4000 && avgBuy >= 800 && totalBuy >= totalSell && rugs === 0) {
-        tier = 'A';
-        role = 'Early 3x+ Conviction';
-        promoted++;
-      } else if (tokensHit >= 3 && avgBuy >= 3000 && totalBuy > totalSell && rugs === 0) {
-        tier = 'A';
-        role = 'Multi-Token Whale';
-        promoted++;
-      } else if (rugs >= 2 && hits2x === 0) {
-        tier = 'WATCH';
-        role = 'Rug Magnet';
-      }
-    } else {
-      if (hits2x >= 2 && (winrate ?? 0) >= 50 && hits2x > rugs && avgBuy >= 120) {
-        tier = 'S';
-        role = `Proven ${hits2x}×2x+`;
-        promoted++;
-      } else if (tokensHit >= 2 && hits2x >= 1 && totalBuy >= 900 && rugs === 0) {
-        tier = 'A';
-        role = `Multi-Token ${hits3x >= 1 ? '3x+' : '2x+'}`;
-        promoted++;
-      } else if (hits3x >= 1 && totalBuy >= 2200 && avgBuy >= 550 && totalBuy >= totalSell && rugs === 0) {
-        tier = 'A';
-        role = 'Early 3x+ Conviction';
-        promoted++;
-      } else if (tokensHit >= 2 && avgBuy >= 2500 && totalBuy > totalSell && rugs === 0) {
-        tier = 'A';
-        role = 'Multi-Token Whale';
-        promoted++;
-      } else if (rugs >= 2 && hits2x === 0) {
-        tier = 'WATCH';
-        role = 'Rug Magnet';
-      }
-    }
-
-    // Solana: "bought 2 of our tokens before they peaked 2x" says nothing about whether the wallet profits
-    // (peak ≠ exit, and our journal is a tiny slice of its trades). Only a Helius PnL audit can promote.
-    if (c === 'solana' && (tier === 'S' || tier === 'A')) {
-      role = `Кандидат · ${role}`;
-      tier = 'WATCH';
-      promoted--;
-    }
-
-    const outcomeScore = (hits2x * 28) + (hits3x * 16) - (rugs * 22);
-    const sizeScore = Math.min(25, Math.log10(Math.max(100, avgBuy)) * 8);
-    const holdBias = totalBuy > totalSell ? 12 : 5;
-    const score = Math.max(5, Math.min(99, Math.round(25 + outcomeScore + sizeScore + holdBias)));
-
-    const short = c === 'bsc'
-      ? `${r.wallet.slice(0, 6)}..${r.wallet.slice(-4)}`
-      : `${r.wallet.slice(0, 4)}..${r.wallet.slice(-4)}`;
-
-    upsert.run(
-      r.wallet,
-      `Trader ${short}`,
-      role,
-      tier,
-      winrate,
-      medianX,
-      avgBetNative,
-      tokensHit,
-      Number(totalBuy.toFixed(1)),
-      Number(totalSell.toFixed(1)),
-      score,
-      r.last_sym || '',
-      r.last_mint || '',
-      r.last_ts || now,
-      now,
-      c
-    );
-  }
 
   // Demote stale keyless-promoted wallets that fell outside top candidates (never touches manual or Helius-audited)
   const existingPromoted = db.prepare(`
@@ -388,8 +277,149 @@ function recalculateKeylessWallets(chain = 'solana') {
       AND tier IN ('S', 'A')
   `).all(c);
   const demoteStale = db.prepare("UPDATE wallets SET tier = 'WATCH', role = 'Demoted Watch' WHERE address = ?");
-  for (const w of existingPromoted) {
-    if (!processedSet.has(w.address)) demoteStale.run(w.address);
+
+  db.exec('BEGIN');
+  try {
+    for (const r of rows) {
+      processedSet.add(r.wallet);
+      const avgBuy = Number(r.avg_buy_usd || 0);
+      const avgBetNative = Number((avgBuy / meta.approxNativeUsd).toFixed(2));
+      const tokensHit = Number(r.tokens_hit || 0);
+      const totalBuy = Number(r.total_buy_usd || 0);
+      const totalSell = Number(r.total_sell_usd || 0);
+
+      // Evaluate outcome attribution across all journal-tracked clean tokens this wallet bought
+      const wBuys = walletBuysStmt.all(r.wallet, cutoff, c);
+      let trackedCount = 0;
+      let hits2x = 0;
+      let hits3x = 0;
+      let rugs = 0;
+      const peakXs = [];
+
+      for (const b of wBuys) {
+        const jr = journalByMint.get(normalizeAddress(b.mint, c));
+        if (!jr) continue;
+        const refEntry = Number(b.min_entry_mcap || 0) > 0 ? Number(b.min_entry_mcap) : Number(jr.entry_mcap || 0);
+        const peak = Number(jr.peak_mcap || refEntry || 0);
+        if (!(refEntry > 0)) continue;
+
+        trackedCount++;
+        const isRug = String(jr.verdict || '').includes('RUG') || Number(jr.max_dd_pct || 0) <= -90;
+        if (isRug) {
+          // Never reward buying a token that rugged -90% (protects against Liq=0 phantom spikes)
+          rugs++;
+          peakXs.push(0.1);
+          continue;
+        }
+        const achievedX = Math.max(1, peak / refEntry);
+        peakXs.push(achievedX);
+        if (achievedX >= 3.0) { hits3x++; hits2x++; }
+        else if (achievedX >= 2.0) { hits2x++; }
+      }
+
+      const winrate = trackedCount > 0 ? Number(((hits2x / trackedCount) * 100).toFixed(0)) : null;
+      const sortedXs = [...peakXs].sort((a, b) => a - b);
+      const medianX = sortedXs.length ? Number(sortedXs[Math.floor(sortedXs.length / 2)].toFixed(2)) : null;
+
+      let tier = 'WATCH';
+      let role = hits2x >= 1
+        ? `Early ${hits3x >= 1 ? '3x+' : '2x+'} Watch`
+        : tokensHit >= 2 ? 'Multi-Token Watch' : 'Mid-Cap Buyer';
+
+      if (c === 'bsc') {
+        // Stricter keyless rules on BSC (no Helius realized-PnL audit available): require proven journal hits
+        if (hits2x >= 3 && (winrate ?? 0) >= 65 && rugs === 0 && avgBuy >= 400 && totalBuy >= 3000) {
+          tier = 'S';
+          role = `Proven ${hits2x}×2x+`;
+          promoted++;
+        } else if (hits2x >= 2 && (winrate ?? 0) >= 60 && hits2x > rugs && avgBuy >= 300 && totalBuy >= 2500) {
+          tier = 'A';
+          role = `Proven ${hits2x}×2x+`;
+          promoted++;
+        } else if (tokensHit >= 3 && hits3x >= 1 && totalBuy >= 3500 && avgBuy >= 500 && totalBuy >= totalSell && rugs === 0) {
+          tier = 'A';
+          role = 'Multi-Token 3x+';
+          promoted++;
+        } else if (hits3x >= 1 && totalBuy >= 4000 && avgBuy >= 800 && totalBuy >= totalSell && rugs === 0) {
+          tier = 'A';
+          role = 'Early 3x+ Conviction';
+          promoted++;
+        } else if (tokensHit >= 3 && avgBuy >= 3000 && totalBuy > totalSell && rugs === 0) {
+          tier = 'WATCH';
+          role = 'Whale Watch';
+        } else if (rugs >= 2 && hits2x === 0) {
+          tier = 'WATCH';
+          role = 'Rug Magnet';
+        }
+      } else {
+        if (hits2x >= 2 && (winrate ?? 0) >= 50 && hits2x > rugs && avgBuy >= 120) {
+          tier = 'S';
+          role = `Proven ${hits2x}×2x+`;
+          promoted++;
+        } else if (tokensHit >= 2 && hits2x >= 1 && totalBuy >= 900 && rugs === 0) {
+          tier = 'A';
+          role = `Multi-Token ${hits3x >= 1 ? '3x+' : '2x+'}`;
+          promoted++;
+        } else if (hits3x >= 1 && totalBuy >= 2200 && avgBuy >= 550 && totalBuy >= totalSell && rugs === 0) {
+          tier = 'A';
+          role = 'Early 3x+ Conviction';
+          promoted++;
+        } else if (tokensHit >= 2 && avgBuy >= 2500 && totalBuy > totalSell && rugs === 0) {
+          tier = 'A';
+          role = 'Multi-Token Whale';
+          promoted++;
+        } else if (rugs >= 2 && hits2x === 0) {
+          tier = 'WATCH';
+          role = 'Rug Magnet';
+        }
+      }
+
+      // Solana: "bought 2 of our tokens before they peaked 2x" says nothing about whether the wallet profits
+      // (peak ≠ exit, and our journal is a tiny slice of its trades). Only a Helius PnL audit can promote.
+      if (c === 'solana' && (tier === 'S' || tier === 'A')) {
+        role = `Кандидат · ${role}`;
+        tier = 'WATCH';
+        promoted--;
+      }
+
+      const outcomeScore = (hits2x * 28) + (hits3x * 16) - (rugs * 22);
+      const sizeScore = Math.min(25, Math.log10(Math.max(100, avgBuy)) * 8);
+      const holdBias = totalBuy > totalSell ? 12 : 5;
+      const score = Math.max(5, Math.min(99, Math.round(25 + outcomeScore + sizeScore + holdBias)));
+
+      const short = c === 'bsc'
+        ? `${r.wallet.slice(0, 6)}..${r.wallet.slice(-4)}`
+        : `${r.wallet.slice(0, 4)}..${r.wallet.slice(-4)}`;
+
+      const lastBuy = lastBuyStmt.get(r.wallet, c);
+
+      upsert.run(
+        r.wallet,
+        `Trader ${short}`,
+        role,
+        tier,
+        winrate,
+        medianX,
+        avgBetNative,
+        tokensHit,
+        Number(totalBuy.toFixed(1)),
+        Number(totalSell.toFixed(1)),
+        score,
+        lastBuy?.symbol || '',
+        lastBuy?.mint || '',
+        r.last_ts || now,
+        now,
+        c
+      );
+    }
+
+    for (const w of existingPromoted) {
+      if (!processedSet.has(w.address)) demoteStale.run(w.address);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
   }
 
   return { candidatesEvaluated: rows.length, promoted };

@@ -73,7 +73,9 @@ async function step(name, fn) {
 }
 
 function assertNoSecretsLeaked() {
-  const secrets = [process.env.HELIUS_API_KEY, process.env.TG_BOT_TOKEN].map((v) => String(v || '').trim()).filter((v) => v.length >= 12);
+  const secrets = [process.env.HELIUS_API_KEY, getSettings().heliusApiKey, process.env.TG_BOT_TOKEN]
+    .map((v) => String(v || '').trim())
+    .filter((v) => v.length >= 12);
   if (!secrets.length) return;
   for (const f of ['public/index.html', 'public/snapshot.json']) {
     const body = fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -100,7 +102,7 @@ function publishSnapshot(startFingerprint) {
 }
 
 async function main() {
-  log(`start: fast=${FAST_SEC}s slow=${SLOW_MIN}min push=${!NO_PUSH} tg=${Boolean(process.env.TG_BOT_TOKEN)} helius=${Boolean(process.env.HELIUS_API_KEY)}`);
+  log(`start: fast=${FAST_SEC}s slow=${SLOW_MIN}min push=${!NO_PUSH} tg=${Boolean(process.env.TG_BOT_TOKEN)} helius=${Boolean(getSettings().heliusApiKey)}`);
   // Modules were required from the checkout as it was BEFORE this sync: if the sync changed src/, the
   // process would keep running stale code that the later fingerprint check can't see → restart now.
   const loadedFingerprint = codeFingerprint();
@@ -128,9 +130,13 @@ async function main() {
     // ---- FAST: find & alert ----
     if (hasHelius) await step('wallet-first sol', () => scanSmartWalletBuys('solana', 10));
     await step('scan sol', () => runMarketScan('solana'));
-    if (cycle % 2 === 1) await step('scan bsc', () => runMarketScan('bsc'));
+    // Send SOL alerts & record journal paths immediately so BSC scan never delays Solana notifications
     await step('telegram', () => dispatchTelegramAlerts({}));
     await step('journal path', () => recordJournalPaths());
+    if (cycle % 2 === 1) {
+      await step('scan bsc', () => runMarketScan('bsc'));
+      await step('telegram bsc', () => dispatchTelegramAlerts({}));
+    }
     await step('journal bundle', () => recordJournalBundles());
 
     const dex = getDexHealth();

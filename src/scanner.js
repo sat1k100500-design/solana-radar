@@ -176,7 +176,6 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
 
   if (rawTrades.length) {
     recordOrganicTrades({ mint, symbol, poolAddress, mcap }, tradeFlow, c);
-    recalculateKeylessWallets(c);
   }
   const smart = getTokenSmartActivity(mint, tradeFlow.organicTrades, c);
 

@@ -22,8 +22,10 @@ const { pumpBondingCurve, findPda } = require('./journalBundle');
 const ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 const { pickPrimaryTrade, summarizeWalletTrades, classifyWallet } = require('./walletEngine');
 
-const RPCS = ['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicnode.com'];
-const SPACING_MS = 300;
+const RPC_FULL = 'https://api.mainnet-beta.solana.com';
+const RPC_RECENT = 'https://solana-rpc.publicnode.com'; // keeps only ~24h of tx/signature history
+const RECENT_CUTOFF_SEC = 18 * 3600; // only use PublicNode for txs newer than 18h
+const SPACING_BY_URL = { [RPC_FULL]: 420, [RPC_RECENT]: 250 };
 const WSOL = 'So11111111111111111111111111111111111111112';
 const SIG_PAGES = 2; // up to 2000 signatures per wallet
 const TX_LIMIT = 400; // newest successful txs parsed per wallet audit
@@ -55,28 +57,47 @@ db.exec(`
 `);
 
 let rr = 0;
-let lastAt = 0;
-async function rpc(method, params) {
+const lastAtByUrl = { [RPC_FULL]: 0, [RPC_RECENT]: 0 };
+async function rpcOn(url, method, params) {
+  const spacing = SPACING_BY_URL[url] || 350;
+  const wait = (lastAtByUrl[url] || 0) + spacing - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastAtByUrl[url] = Date.now();
+  const res = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+  });
+  if (res.status === 429) throw new Error('429');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const j = await res.json();
+  if (j.error) throw new Error(j.error.message || 'rpc error');
+  return j.result;
+}
+async function rpc(method, params, { history = false } = {}) {
   let err;
+  const pool = history ? [RPC_FULL] : [RPC_RECENT, RPC_FULL];
   for (let attempt = 0; attempt < 4; attempt++) {
-    const wait = lastAt + SPACING_MS - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    lastAt = Date.now();
-    const url = RPCS[rr++ % RPCS.length];
+    const url = pool.length === 1 ? pool[0] : pool[(rr++) % pool.length];
     try {
-      const res = await fetch(url, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
-      });
-      if (res.status === 429) throw new Error('429');
-      const j = await res.json();
-      if (j.error) throw new Error(j.error.message || 'rpc error');
-      return j.result;
-    } catch (e) { err = e; await new Promise((r) => setTimeout(r, 800 * (attempt + 1))); }
+      return await rpcOn(url, method, params);
+    } catch (e) {
+      err = e;
+      await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+    }
   }
   throw err;
 }
-const getTx = (sig) => rpc('getTransaction', [sig, { encoding: 'json', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }]);
+async function getTx(sig, blockTime = 0) {
+  const params = [sig, { encoding: 'json', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }];
+  const isRecent = blockTime > 0 && (Date.now() / 1000 - blockTime) < RECENT_CUTOFF_SEC;
+  if (!isRecent) return rpc('getTransaction', params, { history: true });
+  // Recent tx: try PublicNode first to save mainnet-beta quota, fall back to mainnet-beta if pruned/null
+  try {
+    const res = await rpcOn(RPC_RECENT, 'getTransaction', params);
+    if (res) return res;
+  } catch { /* fall through to full-history RPC */ }
+  return rpc('getTransaction', params, { history: true });
+}
 
 /** Raw getTransaction → same shape as walletEngine.heliusTxToTrade (null = not the wallet's own tx). */
 function rawTxToTrade(tx, address) {
@@ -140,14 +161,23 @@ async function harvestToken(w) {
   const tokenProgram = info?.value?.owner;
   const vault = tokenProgram ? findPda([base58ToBytes(bc), base58ToBytes(tokenProgram), base58ToBytes(w.mint)], ATA_PROGRAM) : null;
   const src = vault || bc;
-  const all = [];
-  let before;
+  let all = [];
   let complete = false;
-  for (let p = 0; p < HARVEST_PAGES; p++) {
-    const page = await rpc('getSignaturesForAddress', [src, { limit: 1000, before, commitment: 'confirmed' }]);
-    all.push(...page);
-    if (page.length < 1000) { complete = true; break; }
-    before = page[page.length - 1].signature;
+  const fetchSigs = async (addr) => {
+    const res = [];
+    let before;
+    let doneAll = false;
+    for (let p = 0; p < HARVEST_PAGES; p++) {
+      const page = await rpc('getSignaturesForAddress', [addr, { limit: 1000, before, commitment: 'confirmed' }], { history: true });
+      res.push(...page);
+      if (page.length < 1000) { doneAll = true; break; }
+      before = page[page.length - 1].signature;
+    }
+    return { res, doneAll };
+  };
+  ({ res: all, doneAll: complete } = await fetchSigs(src));
+  if (!all.length && vault && src !== bc) {
+    ({ res: all, doneAll: complete } = await fetchSigs(bc));
   }
   let ok = all.filter((s) => !s.err).reverse(); // oldest first
   if (complete && ok.length) {
@@ -162,7 +192,8 @@ async function harvestToken(w) {
   let parsed = 0;
   for (const s of pick) {
     try {
-      const tx = await getTx(s.signature);
+      const tx = await getTx(s.signature, s.blockTime || 0);
+      if (!tx) continue;
       parsed++;
       for (const t of tradesFromLogs(tx?.meta?.logMessages, mintBytes)) {
         if (t.isBuy && t.sol >= MIN_BUY_SOL) buyers.set(t.user, (buyers.get(t.user) || 0) + t.sol);
@@ -184,7 +215,7 @@ async function harvestToken(w) {
       toks = [...toks, w.symbol || w.mint.slice(0, 4)].slice(-8);
       up.run(addr, JSON.stringify(toks), w.x, sol, now, now);
     }
-    ins.run(w.mint, w.symbol, w.source, w.x, now, all.length, parsed, buyers.size, complete ? 1 : 0, null);
+    ins.run(w.mint, w.symbol, w.source, w.x, now, all.length, parsed, buyers.size, (complete && all.length > 0) ? 1 : 0, all.length ? null : 'no sigs');
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   addLog('wallets', `[SOL] Поиск смартов: ${w.symbol || w.mint.slice(0, 6)} (${w.x.toFixed(1)}x) → ${buyers.size} ранних покупателей`);
@@ -222,7 +253,7 @@ async function auditFree(address) {
   const sigs = [];
   let before;
   for (let p = 0; p < SIG_PAGES; p++) {
-    const page = await rpc('getSignaturesForAddress', [address, { limit: 1000, before, commitment: 'confirmed' }]);
+    const page = await rpc('getSignaturesForAddress', [address, { limit: 1000, before, commitment: 'confirmed' }], { history: true });
     sigs.push(...page);
     if (page.length < 1000) break;
     before = page[page.length - 1].signature;
@@ -240,7 +271,12 @@ async function auditFree(address) {
     const items = [];
     const okSigs = sigs.filter((x) => !x.err).slice(0, TX_LIMIT);
     for (const [i, sg] of okSigs.entries()) {
-      try { items.push(rawTxToTrade(await getTx(sg.signature), address)); base.parsed++; } catch { /* skip one tx */ }
+      try {
+        const tx = await getTx(sg.signature, sg.blockTime || 0);
+        if (!tx) continue;
+        items.push(rawTxToTrade(tx, address));
+        base.parsed++;
+      } catch { /* skip one tx */ }
       // ~1.5 tx/s on free RPC (no batching): stop as soon as the first 100/200/300 txs already prove a bot
       if ((i + 1) % 100 === 0 && i + 1 < okSigs.length && classifyWallet(summarizeWalletTrades(items)).isBanned) break;
     }
@@ -287,6 +323,20 @@ let stopped = false;
 let lastHarvestAt = 0;
 const st = { harvests: 0, audits: 0, errors: 0, lastErr: null, startedAt: 0 };
 
+/** One-time re-queue of harvests & audits truncated when PublicNode (~24h retention) was used for history. */
+function repairPublicNodeTruncation() {
+  const flagKey = 'wallet_harvest_rpc_fix_v1';
+  if (db.prepare('SELECT 1 FROM settings WHERE key = ?').get(flagKey)) return;
+  const delH = db.prepare('DELETE FROM wallet_harvest WHERE sigs = 0').run().changes;
+  const delA = db.prepare(`
+    DELETE FROM wallet_free_audit
+    WHERE tier != 'ERR' AND banned = 0 AND tier NOT IN ('S', 'A')
+      AND (sigs = 0 OR (parsed > 0 AND swaps = 0) OR (span_h <= 25 AND sigs < 1000))
+  `).run().changes;
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(flagKey, JSON.stringify({ at: Date.now(), delH, delA }));
+  if (delH || delA) addLog('wallets', `[SOL] Повторная проверка после фикса PublicNode RPC: победителей +${delH}, кошельков +${delA}`);
+}
+
 async function step() {
   const now = Date.now();
   const target = nextAuditTarget();
@@ -316,6 +366,7 @@ function startWalletHarvest() {
   if (timer) return;
   stopped = false;
   st.startedAt = Date.now();
+  try { repairPublicNodeTruncation(); } catch (e) { st.lastErr = String(e?.message || e); }
   try { seedFromHelius(); } catch (e) { st.lastErr = String(e?.message || e); }
   try { seedManual(); } catch (e) { st.lastErr = String(e?.message || e); }
   const loop = async () => {
@@ -337,7 +388,7 @@ function getWalletHuntSnapshot() {
   const h = one('SELECT COUNT(*) AS n, SUM(buyers) AS buyers FROM wallet_harvest WHERE err IS NULL');
   const a = one(`SELECT COUNT(*) AS n, SUM(banned) AS banned, SUM(tier = 'S') AS s, SUM(tier = 'A') AS a,
     SUM(banned = 0 AND pnl_sol > 0) AS profit, SUM(banned = 0 AND closed >= 5) AS enough FROM wallet_free_audit WHERE tier != 'ERR'`);
-  const c = one('SELECT COUNT(*) AS n, SUM(hits >= 2) AS multi, SUM(seed) AS seeds FROM wallet_cands');
+  const c = one('SELECT COUNT(*) AS n, SUM(hits >= 2) AS multi, SUM(CASE WHEN seed > 0 THEN 1 ELSE 0 END) AS seeds FROM wallet_cands');
   const queue = one(`SELECT COUNT(*) AS n FROM wallet_cands c LEFT JOIN wallet_free_audit a ON a.address = c.address WHERE a.address IS NULL`).n;
   const list = db.prepare(`
     SELECT a.*, c.hits, c.tokens, c.seed FROM wallet_free_audit a LEFT JOIN wallet_cands c ON c.address = a.address
