@@ -1,0 +1,618 @@
+'use strict';
+
+const { db, addLog } = require('./db');
+const { normalizeChain, normalizeAddress } = require('./config');
+const { getDexTokensBatch } = require('./providers');
+
+const START_BANKROLL_USD = Number(process.env.PAPER_BANKROLL_USD || 350);
+const BET_USD = Number(process.env.PAPER_BET_USD || 20);
+const MAX_ACTIVE_RISK = Number(process.env.PAPER_MAX_OPEN || 5);
+const MAX_TOTAL_OPEN = Number(process.env.PAPER_MAX_TOTAL_OPEN || 12);
+const COOLDOWN_MS = Number(process.env.PAPER_COOLDOWN_H || 24) * 3600 * 1000;
+const ENTRY_SLIPPAGE = Number(process.env.PAPER_ENTRY_SLIPPAGE || 0.02);   // +2.0% entry slippage
+const EXIT_SLIPPAGE = Number(process.env.PAPER_EXIT_SLIPPAGE || 0.015);    // -1.5% exit slippage on sells/SL
+const SWAP_FEE_PCT = Number(process.env.PAPER_FEE_PCT || 0.01);            // 1.0% DEX + bot fee
+const GAS_FEE_USD = Number(process.env.PAPER_GAS_USD || 0.25);             // $0.25 priority/gas per tx
+const POLL_SEC = Number(process.env.PAPER_POLL_SEC || 30);
+const MAX_HOLD_PRE_TP1_H = Number(process.env.PAPER_MAX_HOLD_H || 72);
+const MAX_HOLD_MOONBAG_H = Number(process.env.PAPER_MAX_MOONBAG_H || 168); // 7 days
+
+const TP1_X = 2.0;
+const TP1_SHARE = 0.50;
+const TP2_X = 4.0;
+const TP2_SHARE = 0.40;
+const TP3_X = 10.0;
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS paper_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chain TEXT NOT NULL DEFAULT 'solana',
+    mint TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    setup_id TEXT NOT NULL,
+    setup_label TEXT NOT NULL,
+    score INTEGER NOT NULL DEFAULT 0,
+    opened_at INTEGER NOT NULL,
+    closed_at INTEGER,
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    entry_mcap REAL NOT NULL,
+    fill_mcap REAL NOT NULL,
+    cur_mcap REAL NOT NULL,
+    peak_mcap REAL NOT NULL,
+    min_mcap REAL NOT NULL,
+    sl_pct REAL NOT NULL DEFAULT 0.40,
+    bet_usd REAL NOT NULL DEFAULT 20,
+    net_cost_usd REAL NOT NULL DEFAULT 19.55,
+    remaining_share REAL NOT NULL DEFAULT 1.0,
+    realized_usd REAL NOT NULL DEFAULT 0,
+    fees_usd REAL NOT NULL DEFAULT 0,
+    tp1_hit INTEGER NOT NULL DEFAULT 0,
+    tp2_hit INTEGER NOT NULL DEFAULT 0,
+    tp3_hit INTEGER NOT NULL DEFAULT 0,
+    exit_reason TEXT,
+    events_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_paper_status ON paper_trades(status, opened_at);
+  CREATE INDEX IF NOT EXISTS idx_paper_chain_mint ON paper_trades(chain, mint, opened_at);
+`);
+
+let monitorTimer = null;
+let pollBusy = false;
+
+function isPaperEnabled() {
+  if (process.env.PAPER_TRADING === '0') return false;
+  return process.env.RADAR_RUNNER === 'local' || process.env.PAPER_TRADING === '1';
+}
+
+function r2(n) {
+  return Math.round(Number(n || 0) * 100) / 100;
+}
+
+function fmtK(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
+function computeSmartStats(smartInside = [], fallbackHolding = 0) {
+  const list = Array.isArray(smartInside) ? smartInside : [];
+  const smarts = list.filter((w) => w && w.tier !== 'New Whale');
+  if (smarts.length) {
+    const holdingList = smarts.filter((w) => w.ok);
+    const holding = holdingList.length;
+    const total = smarts.length;
+    const exited = Math.max(0, total - holding);
+    const holdingUsd = holdingList.reduce((acc, w) => acc + Number(w.buyUsd || 0), 0);
+    const tierSCount = holdingList.filter((w) => w.tier === 'S').length;
+    const strongSmart = holding >= 1 && holding >= exited && (holdingUsd >= 400 || holdingUsd === 0);
+    return { total, holding, exited, holdingUsd, tierSCount, strongSmart };
+  }
+  const holding = Number(fallbackHolding || 0);
+  return { total: holding, holding, exited: 0, holdingUsd: 0, tierSCount: 0, strongSmart: holding >= 1 };
+}
+
+/**
+ * Classifies whether a freshly discovered ACTIVE candidate qualifies for our top paper-trading setups.
+ * Returns { id, label, slPct } or null.
+ */
+function classifyPaperSetup(cand) {
+  if (!cand) return null;
+  const c = normalizeChain(cand.chain || 'solana');
+  const mcap = Number(cand.mcap || 0);
+  const liq = Number(cand.liquidity || 0);
+  const vol5m = Number(cand.vol5m ?? cand.volume_5m ?? 0);
+  const vol1h = Number(cand.vol1h ?? cand.volume_1h ?? 0);
+  const vol6h = Number(cand.vol6h ?? cand.volume_6h ?? 0);
+  const ch1h = Number(cand.ch1h ?? cand.price_change_1h ?? 0);
+  const ch5m = Number(cand.ch5m ?? cand.price_change_5m ?? 0);
+  const score = Number(cand.score || 0);
+  const cvd = Number(cand.cvdPct ?? cand.cvd_pct ?? 50);
+  const dd = Math.abs(Number(cand.drawdownPct ?? cand.drawdown_pct ?? 0));
+  const ageHours = Number(cand.ageHours ?? cand.age_hours ?? 0);
+  const isVeteranRevival = Boolean(cand.isVeteranRevival);
+  const sm = computeSmartStats(cand.smartInside || cand.walletsInside, cand.smartHoldingCount);
+
+  // Common live-tape & safety guards
+  if (mcap < 40000 || mcap > 850000) return null;
+  if (liq < 6000) return null;
+  if (ch1h <= -15 || ch5m <= -8) return null;
+  if (vol5m > 0 && vol5m < 1200) return null;
+  if (vol6h > 0 && vol1h < (vol6h / 6) * 0.35 && vol1h < 35000) return null;
+
+  // 1. Solana Veteran Revival (14d+ old cult waking up) -> SL -30%
+  if (
+    c === 'solana' &&
+    isVeteranRevival &&
+    mcap >= 100000 && mcap <= 850000 &&
+    dd <= 55 &&
+    score >= 65 &&
+    (cvd <= 0 || cvd >= 40) &&
+    vol1h >= 8000
+  ) {
+    return { id: 'sol_revival', label: '🧟 Воскрешение', slPct: 0.30 };
+  }
+
+  // 2. Solana Multi-Smart / Tier-S Wallet-First -> SL -40%
+  const isSolMultiSmart = c === 'solana' && sm.strongSmart && (
+    sm.holding >= 2 || (sm.tierSCount >= 1 && score >= 65 && ageHours >= 3)
+  );
+  if (isSolMultiSmart && (cvd <= 0 || cvd >= 48) && vol1h >= 8000) {
+    return { id: 'sol_wallet_first', label: '🚨 Wallet-First', slPct: 0.40 };
+  }
+
+  // 3. Solana Mature Pullback (3h+, DD 15-55%, $100K-$650K) -> SL -40%
+  if (
+    c === 'solana' &&
+    ageHours >= 3 &&
+    dd >= 15 && dd <= 55 &&
+    mcap >= 100000 && mcap <= 650000 &&
+    score >= 70 &&
+    (cvd <= 0 || cvd >= 48) &&
+    vol1h >= 12000
+  ) {
+    return { id: 'sol_mature_pullback', label: '🔥 Зрелый откат', slPct: 0.40 };
+  }
+
+  // 4. BSC Early Smart (<$250K + >=2 smarts holding) -> SL -30%
+  if (
+    c === 'bsc' &&
+    mcap < 250000 &&
+    sm.holding >= 2 && sm.strongSmart &&
+    (cvd <= 0 || cvd >= 48) &&
+    vol1h >= 6000
+  ) {
+    return { id: 'bsc_smart_early', label: '🔥 BSC <$250K + смарты', slPct: 0.30 };
+  }
+
+  return null;
+}
+
+function getAvailableCashUsd() {
+  const agg = db.prepare(`
+    SELECT COALESCE(SUM(bet_usd), 0) AS spent, COALESCE(SUM(realized_usd), 0) AS returned
+    FROM paper_trades
+  `).get();
+  return r2(START_BANKROLL_USD - Number(agg?.spent || 0) + Number(agg?.returned || 0));
+}
+
+/**
+ * Called immediately inside scanner.evaluateCandidate() at discovery time when status === 'ACTIVE'.
+ * Executes a simulated $20 market buy with +2% slippage + 1% fee + $0.25 gas.
+ */
+function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
+  if (!forceEnable && !isPaperEnabled()) return null;
+  const setup = classifyPaperSetup(cand);
+  if (!setup) return null;
+
+  const c = normalizeChain(cand.chain || 'solana');
+  const mint = normalizeAddress(cand.mint, c);
+  if (!mint) return null;
+
+  const now = Number(cand.now || Date.now());
+
+  // Prevent duplicate open trade or re-entry within cooldown window
+  const recent = db.prepare(`
+    SELECT id, status, opened_at FROM paper_trades
+    WHERE chain = ? AND mint = ? AND (status = 'OPEN' OR opened_at >= ?)
+    ORDER BY opened_at DESC LIMIT 1
+  `).get(c, mint, now - COOLDOWN_MS);
+  if (recent) return null;
+
+  // Enforce active-risk cap (trades before 2x TP1) and total open cap
+  const openStats = db.prepare(`
+    SELECT
+      COUNT(*) AS total_open,
+      SUM(CASE WHEN tp1_hit = 0 THEN 1 ELSE 0 END) AS risk_open
+    FROM paper_trades WHERE status = 'OPEN'
+  `).get();
+  if (Number(openStats?.risk_open || 0) >= MAX_ACTIVE_RISK) return null;
+  if (Number(openStats?.total_open || 0) >= MAX_TOTAL_OPEN) return null;
+
+  const cash = getAvailableCashUsd();
+  if (cash < BET_USD) return null;
+
+  const entryMcap = Number(cand.mcap || 0);
+  if (!(entryMcap > 0)) return null;
+
+  const fillMcap = entryMcap * (1 + ENTRY_SLIPPAGE);
+  const entryFee = r2(BET_USD * SWAP_FEE_PCT + GAS_FEE_USD);
+  const netCostUsd = r2(Math.max(0.01, BET_USD - entryFee));
+  const symbol = String(cand.symbol || 'TOKEN').slice(0, 24);
+  const events = [{
+    at: now,
+    type: 'BUY',
+    mcap: Math.round(entryMcap),
+    fillMcap: Math.round(fillMcap),
+    share: 1.0,
+    usd: BET_USD,
+    fee: entryFee
+  }];
+
+  const info = db.prepare(`
+    INSERT INTO paper_trades (
+      chain, mint, symbol, setup_id, setup_label, score,
+      opened_at, closed_at, status,
+      entry_mcap, fill_mcap, cur_mcap, peak_mcap, min_mcap,
+      sl_pct, bet_usd, net_cost_usd, remaining_share, realized_usd, fees_usd,
+      tp1_hit, tp2_hit, tp3_hit, exit_reason, events_json, updated_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?,
+      ?, NULL, 'OPEN',
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, 1.0, 0, ?,
+      0, 0, 0, NULL, ?, ?
+    )
+  `).run(
+    c, mint, symbol, setup.id, setup.label, Math.round(Number(cand.score || 0)),
+    now,
+    entryMcap, fillMcap, entryMcap, entryMcap, entryMcap,
+    setup.slPct, BET_USD, netCostUsd, entryFee,
+    JSON.stringify(events), now
+  );
+
+  const id = Number(info.lastInsertRowid);
+  try {
+    addLog(
+      'paper',
+      `[PAPER] BUY $${symbol} (${c === 'bsc' ? 'BNB' : 'SOL'}) @ ${fmtK(entryMcap)} (fill ${fmtK(fillMcap)}, $${BET_USD}, SL -${Math.round(setup.slPct * 100)}%, ${setup.label})`
+    );
+  } catch {}
+
+  return { id, chain: c, mint, symbol, setup, entryMcap, fillMcap, betUsd: BET_USD, entryFee };
+}
+
+function executeSellLeg(trade, shareToSell, execMcap, legType, now) {
+  const share = Math.min(Number(trade.remaining_share || 0), Number(shareToSell || 0));
+  if (share <= 0.0001) return { netOut: 0, fee: 0 };
+
+  const fillMcap = Number(trade.fill_mcap || trade.entry_mcap || 1);
+  const ratio = Math.max(0, Number(execMcap || 0) / fillMcap);
+  const gross = Number(trade.net_cost_usd || 0) * share * ratio;
+  const fee = gross > 0 ? r2(Math.min(gross, gross * SWAP_FEE_PCT + GAS_FEE_USD)) : 0;
+  const netOut = r2(Math.max(0, gross - fee));
+
+  trade.remaining_share = Math.max(0, Math.round((Number(trade.remaining_share) - share) * 10000) / 10000);
+  trade.realized_usd = r2(Number(trade.realized_usd || 0) + netOut);
+  trade.fees_usd = r2(Number(trade.fees_usd || 0) + fee);
+  trade.events.push({
+    at: now,
+    type: legType,
+    mcap: Math.round(Number(execMcap || 0)),
+    x: Number((Number(execMcap || 0) / fillMcap).toFixed(2)),
+    share: Number(share.toFixed(2)),
+    usd: netOut,
+    fee
+  });
+  return { netOut, fee };
+}
+
+/**
+ * Evaluates a single open trade against a live market snapshot { mcap, liquidity }.
+ * Pure DB update helper (also directly unit-testable with synthetic prices).
+ */
+function processTradeTick(row, liveMcap, liveLiq = null, now = Date.now()) {
+  const trade = { ...row };
+  try { trade.events = JSON.parse(row.events_json || '[]'); } catch { trade.events = []; }
+  if (!Array.isArray(trade.events)) trade.events = [];
+
+  const fillMcap = Number(trade.fill_mcap || trade.entry_mcap || 1);
+  const ageH = (now - Number(trade.opened_at || now)) / 3600000;
+  const validPrice = Number.isFinite(liveMcap) && liveMcap > 0;
+  const deadLiq = liveLiq !== null && Number.isFinite(liveLiq) && liveLiq < 500;
+
+  let curMcap = validPrice ? liveMcap : Number(trade.cur_mcap || fillMcap);
+  if (deadLiq) curMcap = 0;
+
+  trade.cur_mcap = curMcap;
+  if (curMcap > Number(trade.peak_mcap || 0)) trade.peak_mcap = curMcap;
+  if (curMcap > 0 && (Number(trade.min_mcap || 0) <= 0 || curMcap < Number(trade.min_mcap))) {
+    trade.min_mcap = curMcap;
+  }
+
+  const x = fillMcap > 0 ? curMcap / fillMcap : 0;
+  const slLevel = 1 - Number(trade.sl_pct || 0.40);
+  const logs = [];
+
+  // 1) Dead / rugged pool (liq < $500 after 5 min)
+  if (deadLiq && ageH >= 0.08) {
+    executeSellLeg(trade, trade.remaining_share, 0, 'RUG', now);
+    trade.status = 'CLOSED';
+    trade.closed_at = now;
+    trade.exit_reason = trade.tp1_hit ? 'TP1 → RUG' : 'RUG (нет ликвы)';
+    logs.push(`RUG $${trade.symbol}: закрыт в $0 (итог ${fmtPnl(trade)})`);
+  } else if (validPrice) {
+    // 2) Stop-Loss (only BEFORE TP1 @ 2x; fills honestly at live gapped-down market price minus exit slippage)
+    if (!trade.tp1_hit && x <= slLevel) {
+      const execMcap = curMcap * (1 - EXIT_SLIPPAGE);
+      executeSellLeg(trade, trade.remaining_share, execMcap, 'SL', now);
+      trade.status = 'CLOSED';
+      trade.closed_at = now;
+      trade.exit_reason = `SL -${Math.round(Number(trade.sl_pct) * 100)}% (${Math.round((x - 1) * 100)}%)`;
+      logs.push(`SL $${trade.symbol} @ ${fmtK(curMcap)} (${x.toFixed(2)}x, итог ${fmtPnl(trade)})`);
+    } else {
+      // 3) TP Ladder (conservative limit-order fills: capped at exact target X minus exit slippage)
+      if (!trade.tp1_hit && x >= TP1_X && trade.remaining_share > 0) {
+        const targetMcap = fillMcap * TP1_X * (1 - EXIT_SLIPPAGE);
+        executeSellLeg(trade, TP1_SHARE, targetMcap, 'TP1 2x', now);
+        trade.tp1_hit = 1;
+        logs.push(`TP1 2x $${trade.symbol}: продано 50% (осталось ${Math.round(trade.remaining_share * 100)}%)`);
+      }
+      if (!trade.tp2_hit && x >= TP2_X && trade.remaining_share > 0) {
+        const targetMcap = fillMcap * TP2_X * (1 - EXIT_SLIPPAGE);
+        executeSellLeg(trade, TP2_SHARE, targetMcap, 'TP2 4x', now);
+        trade.tp2_hit = 1;
+        logs.push(`TP2 4x $${trade.symbol}: продано 40% (хвост ${Math.round(trade.remaining_share * 100)}%)`);
+      }
+      if (!trade.tp3_hit && x >= TP3_X && trade.remaining_share > 0) {
+        const targetMcap = fillMcap * TP3_X * (1 - EXIT_SLIPPAGE);
+        executeSellLeg(trade, trade.remaining_share, targetMcap, 'TP3 10x', now);
+        trade.tp3_hit = 1;
+        trade.status = 'CLOSED';
+        trade.closed_at = now;
+        trade.exit_reason = 'TP 10x HIT!';
+        logs.push(`TP3 10x $${trade.symbol}: хвост продан! Итог ${fmtPnl(trade)}`);
+      }
+
+      // 4) Timeouts & dead-moonbag cleanup
+      if (trade.status === 'OPEN') {
+        if (!trade.tp1_hit && ageH >= MAX_HOLD_PRE_TP1_H) {
+          const execMcap = curMcap * (1 - EXIT_SLIPPAGE);
+          executeSellLeg(trade, trade.remaining_share, execMcap, 'TIMEOUT', now);
+          trade.status = 'CLOSED';
+          trade.closed_at = now;
+          trade.exit_reason = `Таймаут ${MAX_HOLD_PRE_TP1_H}ч (${x.toFixed(2)}x)`;
+          logs.push(`TIMEOUT $${trade.symbol} @ ${x.toFixed(2)}x (итог ${fmtPnl(trade)})`);
+        } else if (trade.tp1_hit && ((x <= 0.12 && ageH >= 24) || ageH >= MAX_HOLD_MOONBAG_H)) {
+          const execMcap = curMcap * (1 - EXIT_SLIPPAGE);
+          executeSellLeg(trade, trade.remaining_share, execMcap, 'CLOSE_TAIL', now);
+          trade.status = 'CLOSED';
+          trade.closed_at = now;
+          trade.exit_reason = trade.tp2_hit
+            ? (x <= 0.12 ? 'TP 4x + хвост 0' : 'TP 4x + хвост закрыт')
+            : (x <= 0.12 ? 'TP 2x + остаток 0' : 'TP 2x + таймаут');
+          logs.push(`CLOSE $${trade.symbol} (${trade.exit_reason}, итог ${fmtPnl(trade)})`);
+        }
+      }
+    }
+  }
+
+  db.prepare(`
+    UPDATE paper_trades SET
+      status = ?, closed_at = ?, cur_mcap = ?, peak_mcap = ?, min_mcap = ?,
+      remaining_share = ?, realized_usd = ?, fees_usd = ?,
+      tp1_hit = ?, tp2_hit = ?, tp3_hit = ?, exit_reason = ?, events_json = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    trade.status, trade.closed_at || null, trade.cur_mcap, trade.peak_mcap, trade.min_mcap,
+    trade.remaining_share, trade.realized_usd, trade.fees_usd,
+    trade.tp1_hit, trade.tp2_hit, trade.tp3_hit, trade.exit_reason || null,
+    JSON.stringify(trade.events), now, trade.id
+  );
+
+  for (const msg of logs) {
+    try { addLog('paper', `[PAPER] ${msg}`); } catch {}
+  }
+
+  return trade;
+}
+
+function fmtPnl(trade) {
+  const pnl = r2(Number(trade.realized_usd || 0) - Number(trade.bet_usd || 0));
+  return `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`;
+}
+
+/**
+ * Fetches live DexScreener prices for all OPEN paper positions and updates SL / TP / PnL.
+ * Makes 0 network calls when there are no open trades.
+ */
+async function updatePaperPositions() {
+  if (pollBusy) return { skipped: true };
+  const openRows = db.prepare(`SELECT * FROM paper_trades WHERE status = 'OPEN' ORDER BY opened_at ASC`).all();
+  if (!openRows.length) return { checked: 0, closed: 0 };
+
+  pollBusy = true;
+  try {
+    const now = Date.now();
+    const byChain = new Map();
+    for (const r of openRows) {
+      const c = normalizeChain(r.chain || 'solana');
+      if (!byChain.has(c)) byChain.set(c, []);
+      byChain.get(c).push(r);
+    }
+
+    let checked = 0;
+    let closed = 0;
+
+    for (const [c, rows] of byChain.entries()) {
+      const mints = [...new Set(rows.map((r) => normalizeAddress(r.mint, c)).filter(Boolean))];
+      let dexMap = new Map();
+      try {
+        dexMap = await getDexTokensBatch(mints, c);
+      } catch {
+        continue;
+      }
+
+      for (const r of rows) {
+        const mint = normalizeAddress(r.mint, c);
+        const pair = dexMap.get(mint);
+        if (!pair) continue;
+        const liveMcap = Number(pair.marketCap || pair.fdv || 0);
+        const liveLiq = Number(pair.liquidity?.usd ?? NaN);
+        const res = processTradeTick(r, liveMcap, Number.isFinite(liveLiq) ? liveLiq : null, now);
+        checked++;
+        if (res.status === 'CLOSED') closed++;
+      }
+    }
+
+    return { checked, closed };
+  } finally {
+    pollBusy = false;
+  }
+}
+
+function startPaperMonitor() {
+  if (!isPaperEnabled() || monitorTimer) return;
+  const ms = Math.max(15, POLL_SEC) * 1000;
+  monitorTimer = setInterval(() => {
+    updatePaperPositions().catch(() => {});
+  }, ms);
+  if (typeof monitorTimer.unref === 'function') monitorTimer.unref();
+}
+
+function stopPaperMonitor() {
+  if (monitorTimer) {
+    clearInterval(monitorTimer);
+    monitorTimer = null;
+  }
+}
+
+function enrichTradeRow(r) {
+  const fillMcap = Number(r.fill_mcap || r.entry_mcap || 1);
+  const curMcap = Number(r.cur_mcap || fillMcap);
+  const peakMcap = Number(r.peak_mcap || fillMcap);
+  const curX = fillMcap > 0 ? Number((curMcap / fillMcap).toFixed(2)) : 0;
+  const peakX = fillMcap > 0 ? Number((peakMcap / fillMcap).toFixed(2)) : 0;
+  const remShare = Number(r.remaining_share || 0);
+  const markValUsd = r.status === 'OPEN' && remShare > 0
+    ? r2(Number(r.net_cost_usd || 0) * remShare * (curMcap / fillMcap))
+    : 0;
+  const totalValUsd = r2(Number(r.realized_usd || 0) + markValUsd);
+  const pnlUsd = r2(totalValUsd - Number(r.bet_usd || 0));
+  const pnlPct = Number(r.bet_usd || 0) > 0 ? Number(((pnlUsd / Number(r.bet_usd)) * 100).toFixed(1)) : 0;
+  let events = [];
+  try { events = JSON.parse(r.events_json || '[]'); } catch {}
+
+  return {
+    id: r.id,
+    chain: r.chain,
+    mint: r.mint,
+    symbol: r.symbol,
+    setupId: r.setup_id,
+    setupLabel: r.setup_label,
+    score: r.score,
+    status: r.status,
+    openedAt: r.opened_at,
+    closedAt: r.closed_at || null,
+    entryMcap: Math.round(Number(r.entry_mcap || 0)),
+    fillMcap: Math.round(fillMcap),
+    curMcap: Math.round(curMcap),
+    peakMcap: Math.round(peakMcap),
+    curX,
+    peakX,
+    slPct: Number(r.sl_pct || 0.40),
+    betUsd: r2(r.bet_usd),
+    remainingShare: remShare,
+    realizedUsd: r2(r.realized_usd),
+    markValUsd,
+    feesUsd: r2(r.fees_usd),
+    pnlUsd,
+    pnlPct,
+    tp1Hit: Boolean(r.tp1_hit),
+    tp2Hit: Boolean(r.tp2_hit),
+    tp3Hit: Boolean(r.tp3_hit),
+    exitReason: r.exit_reason || null,
+    events,
+    updatedAt: r.updated_at
+  };
+}
+
+function getPaperSnapshot({ forceInclude = false } = {}) {
+  if (!forceInclude && !isPaperEnabled()) return null;
+
+  const rows = db.prepare(`SELECT * FROM paper_trades ORDER BY opened_at DESC LIMIT 200`).all();
+  const all = rows.map(enrichTradeRow);
+  const open = all.filter((t) => t.status === 'OPEN');
+  const closed = all.filter((t) => t.status === 'CLOSED');
+
+  const cashUsd = getAvailableCashUsd();
+  const openValueUsd = r2(open.reduce((acc, t) => acc + t.markValUsd, 0));
+  const equityUsd = r2(cashUsd + openValueUsd);
+  const totalPnlUsd = r2(equityUsd - START_BANKROLL_USD);
+  const totalPnlPct = START_BANKROLL_USD > 0 ? Number(((totalPnlUsd / START_BANKROLL_USD) * 100).toFixed(1)) : 0;
+
+  const aggClosed = db.prepare(`
+    SELECT
+      COUNT(*) AS cnt,
+      COALESCE(SUM(realized_usd - bet_usd), 0) AS pnl,
+      SUM(CASE WHEN realized_usd > bet_usd THEN 1 ELSE 0 END) AS wins,
+      SUM(CASE WHEN realized_usd <= bet_usd THEN 1 ELSE 0 END) AS losses,
+      COALESCE(SUM(fees_usd), 0) AS fees
+    FROM paper_trades WHERE status = 'CLOSED'
+  `).get();
+  const aggOpenFees = db.prepare(`SELECT COALESCE(SUM(fees_usd), 0) AS fees FROM paper_trades WHERE status = 'OPEN'`).get();
+
+  const realizedPnlUsd = r2(aggClosed?.pnl || 0);
+  const unrealizedPnlUsd = r2(open.reduce((acc, t) => acc + t.pnlUsd, 0));
+  const totalFeesUsd = r2(Number(aggClosed?.fees || 0) + Number(aggOpenFees?.fees || 0));
+  const closedCount = Number(aggClosed?.cnt || 0);
+  const wins = Number(aggClosed?.wins || 0);
+  const losses = Number(aggClosed?.losses || 0);
+  const winrate = closedCount > 0 ? Math.round((wins / closedCount) * 100) : 0;
+  const activeRiskCount = open.filter((t) => !t.tp1Hit).length;
+
+  // Per-setup breakdown (all trades, open + closed)
+  const setupMap = new Map();
+  for (const t of all) {
+    const cur = setupMap.get(t.setupId) || {
+      id: t.setupId,
+      label: t.setupLabel,
+      total: 0,
+      open: 0,
+      closed: 0,
+      wins: 0,
+      pnlUsd: 0
+    };
+    cur.total++;
+    if (t.status === 'OPEN') cur.open++;
+    else {
+      cur.closed++;
+      if (t.pnlUsd > 0) cur.wins++;
+    }
+    cur.pnlUsd = r2(cur.pnlUsd + t.pnlUsd);
+    setupMap.set(t.setupId, cur);
+  }
+
+  return {
+    enabled: true,
+    updatedAt: Date.now(),
+    config: {
+      startBankrollUsd: START_BANKROLL_USD,
+      betUsd: BET_USD,
+      maxActiveRisk: MAX_ACTIVE_RISK,
+      entrySlippagePct: Math.round(ENTRY_SLIPPAGE * 1000) / 10,
+      exitSlippagePct: Math.round(EXIT_SLIPPAGE * 1000) / 10,
+      feePct: Math.round(SWAP_FEE_PCT * 1000) / 10,
+      gasUsd: GAS_FEE_USD
+    },
+    cashUsd,
+    openValueUsd,
+    equityUsd,
+    totalPnlUsd,
+    totalPnlPct,
+    realizedPnlUsd,
+    unrealizedPnlUsd,
+    feesUsd: totalFeesUsd,
+    openCount: open.length,
+    activeRiskCount,
+    closedCount,
+    wins,
+    losses,
+    winrate,
+    bySetup: [...setupMap.values()].sort((a, b) => b.pnlUsd - a.pnlUsd),
+    open: open.slice(0, 20),
+    closed: closed.slice(0, 50)
+  };
+}
+
+module.exports = {
+  classifyPaperSetup,
+  maybeOpenPaperTrade,
+  processTradeTick,
+  updatePaperPositions,
+  startPaperMonitor,
+  stopPaperMonitor,
+  getPaperSnapshot,
+  isPaperEnabled
+};

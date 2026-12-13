@@ -15,6 +15,7 @@ const {
   getTokenSmartActivity
 } = require('./walletEngine');
 const { recordSignalToJournal } = require('./journal');
+const { maybeOpenPaperTrade } = require('./paperTrader');
 
 const scanInProgressByChain = { solana: false, bsc: false };
 const lastScanStatsByChain = {
@@ -136,7 +137,7 @@ function analyzePriceStructure(ohlcv, currentPrice, currentMcap, settings) {
 /**
  * Score a single candidate token across all 4 pillars + Chain-Specific Kill-Switch checks.
  */
-async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = 'solana') {
+async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = 'solana', opts = {}) {
   const c = normalizeChain(chain);
   const meta = CHAIN_META[c];
   const mint = normalizeAddress(pair.baseToken.address, c);
@@ -148,7 +149,9 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   const priceUsd = Number(pair.priceUsd || 0);
   const vol5m = Number(pair.volume?.m5 || 0);
   const vol1h = Number(pair.volume?.h1 || 0);
+  const vol6h = Number(pair.volume?.h6 || 0);
   const vol24h = Number(pair.volume?.h24 || 0);
+  const ch5m = Number(pair.priceChange?.m5 || 0);
   const ch1h = Number(pair.priceChange?.h1 || 0);
   const ch6h = Number(pair.priceChange?.h6 || 0);
   const createdMs = Number(pair.pairCreatedAt || 0);
@@ -520,6 +523,35 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
         isVeteranRevival
       }
     });
+
+    if (opts.allowPaper !== false) {
+      try {
+        maybeOpenPaperTrade({
+          chain: c,
+          mint,
+          symbol,
+          stream,
+          streamLabel,
+          score: compositeScore,
+          mcap,
+          liquidity,
+          vol5m,
+          vol1h,
+          vol6h,
+          ch5m,
+          ch1h,
+          ageHours,
+          drawdownPct: structure.drawdownPct,
+          cvdPct: tradeFlow.cvdPct,
+          smartInside: smart.inside,
+          smartHoldingCount: smart.holdingCount,
+          isVeteranRevival,
+          edgeTag
+        });
+      } catch (paperErr) {
+        addLog('paper', `Ошибка бумажного входа $${symbol}: ${paperErr.message}`, 'warn');
+      }
+    }
   }
 
   return { chain: c, mint, symbol, score: compositeScore, status, rejectReasons };
@@ -963,7 +995,7 @@ async function checkSingleToken(rawInput, preferredChain = 'solana') {
     throw new Error(`Токен не найден на DexScreener (${meta.name}). Проверь адрес CA.`);
   }
 
-  const res = await evaluateCandidate(pair, settings, pair.pairAddress || null, c);
+  const res = await evaluateCandidate(pair, settings, pair.pairAddress || null, c, { allowPaper: false });
   recalculateKeylessWallets(c);
 
   const row = db.prepare(`SELECT * FROM signals WHERE mint = ?`).get(res.mint);

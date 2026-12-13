@@ -52,6 +52,13 @@ function buildFullSnapshot() {
   }
   sol.walletHunt = hunt;
 
+  // Virtual paper trader (PC runner only) — top setups auto-traded at discovery time
+  let paper = null;
+  try { paper = require('./paperTrader').getPaperSnapshot(); } catch {}
+  if (!paper) {
+    try { paper = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.paper || null; } catch {}
+  }
+
   return {
     chains: {
       solana: sol,
@@ -62,6 +69,7 @@ function buildFullSnapshot() {
     wallets: sol.wallets,
     walletJobRunning: false,
     journal: sol.journal,
+    paper,
     settings: {
       ...s,
       heliusConfigured: Boolean(s.heliusApiKey),

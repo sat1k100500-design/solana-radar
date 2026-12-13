@@ -15,6 +15,7 @@ const {
 } = require('./src/walletEngine');
 const { updateJournalOutcomes, getJournalSummary, toggleFavorite } = require('./src/journal');
 const { embedSnapshotIntoHtml } = require('./src/snapshot');
+const { getPaperSnapshot } = require('./src/paperTrader');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -78,6 +79,8 @@ const server = http.createServer(async (req, res) => {
       }
       const settings = getSafeSettings();
       const logs = getLogs(50);
+      let paper = null;
+      try { paper = getPaperSnapshot({ forceInclude: true }); } catch {}
 
       return sendJson(res, 200, {
         chain,
@@ -85,6 +88,7 @@ const server = http.createServer(async (req, res) => {
         wallets,
         walletJobRunning: Boolean(walletJobRunningByChain[chain]),
         journal,
+        paper,
         settings,
         logs,
         serverTime: Date.now()

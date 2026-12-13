@@ -40,6 +40,7 @@ const { startWalletHarvest } = require('./walletHarvest');
 const { getDexHealth } = require('./providers');
 const { recordJournalPaths } = require('./journalPath');
 const { recordJournalBundles } = require('./journalBundle');
+const { startPaperMonitor, updatePaperPositions } = require('./paperTrader');
 
 const FAST_SEC = Number(process.env.RUNNER_FAST_SEC || 120);
 const SLOW_MIN = Number(process.env.RUNNER_SLOW_MIN || 12);
@@ -118,6 +119,7 @@ async function main() {
   if (process.env.RUNNER_CURVE !== '0') { startCurveWatch(); log('curve watch started (pump.fun pre-migration, journal only)'); }
   if (process.env.RUNNER_BSC_CURVE !== '0') { startBscCurve(); log('bsc curve started (flap.sh + four.meme, statistics only)'); }
   if (process.env.RUNNER_WALLET_HUNT !== '0') { startWalletHarvest(); log('wallet hunt started (early buyers of our winners, free-RPC audit, promotes S/A to active wallets)'); }
+  if (process.env.PAPER_TRADING !== '0') { startPaperMonitor(); log('paper trader started (top setups @ discovery, $20/trade, 30s live TP/SL monitor)'); }
 
   let cycle = 0;
   let lastSlow = 0;
@@ -153,6 +155,7 @@ async function main() {
     // ---- SLOW: outcomes, wallets, publish ----
     if (!yielding && Date.now() - lastSlow >= SLOW_MIN * 60_000) {
       lastSlow = Date.now();
+      await step('paper sync', () => updatePaperPositions());
       await step('journal outcomes', () => updateJournalOutcomes());
       if (hasHelius) await step('wallets sol', () => runWalletDiscovery('solana', { maxHeliusAudits: 3 }));
       await step('wallets bsc', () => runWalletDiscovery('bsc'));
