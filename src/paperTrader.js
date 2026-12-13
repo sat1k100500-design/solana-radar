@@ -228,7 +228,12 @@ function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
     fillMcap: Math.round(fillMcap),
     share: 1.0,
     usd: BET_USD,
-    fee: entryFee
+    fee: entryFee,
+    ch1h: Number(Number(cand.ch1h ?? cand.price_change_1h ?? 0).toFixed(1)),
+    dd: Number(Math.abs(Number(cand.drawdownPct ?? cand.drawdown_pct ?? 0)).toFixed(1)),
+    ageH: Number(Number(cand.ageHours ?? cand.age_hours ?? 0).toFixed(1)),
+    cvd: Number(Number(cand.cvdPct ?? cand.cvd_pct ?? 50).toFixed(1)),
+    vol1h: Math.round(Number(cand.vol1h ?? cand.volume_1h ?? 0))
   }];
 
   const info = db.prepare(`

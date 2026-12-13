@@ -518,6 +518,8 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
         buyTax: sec?.buyTax ?? null,
         sellTax: sec?.sellTax ?? null,
         liquidity,
+        vol1h: Math.round(vol1h),
+        priceChange1h: Number(ch1h.toFixed(1)),
         ageHours,
         edgeTag,
         isVeteranRevival
