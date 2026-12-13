@@ -63,12 +63,52 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_curve_created ON curve_tokens(created_at);
   CREATE INDEX IF NOT EXISTS idx_curve_signal ON curve_tokens(signal_at);
+
+  CREATE TABLE IF NOT EXISTS early_funder_hits (
+    funder TEXT NOT NULL,
+    mint TEXT NOT NULL,
+    buyers_funded INTEGER DEFAULT 1,
+    total_pct REAL DEFAULT 0,
+    is_creator INTEGER DEFAULT 0,
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (funder, mint)
+  );
+  CREATE INDEX IF NOT EXISTS idx_efh_funder ON early_funder_hits(funder, seen_at);
+  CREATE INDEX IF NOT EXISTS idx_efh_seen ON early_funder_hits(seen_at);
 `);
 // Activity at the moment of the call (the live columns are overwritten by later polls)
 for (const col of ['signal_buys5m INTEGER', 'signal_sells5m INTEGER', 'signal_vol5m REAL', 'signal_buys1h INTEGER',
   'signal_sells1h INTEGER', 'signal_chg5m REAL', 'signal_age_min REAL', 'score_version INTEGER',
   'src TEXT', 'e5_json TEXT', 'e15_json TEXT', 'rv_base REAL', 'revived_at INTEGER', 'early_json TEXT']) {
   try { db.exec(`ALTER TABLE curve_tokens ADD COLUMN ${col}`); } catch { /* exists */ }
+}
+
+function recordEarlyFunders(mint, creator, out, seenAt = Date.now()) {
+  if (!out || !Array.isArray(out.wallets) || !out.wallets.length) return 0;
+  const byFunder = new Map();
+  for (const w of out.wallets) {
+    const f = typeof w.f === 'string' ? w.f.trim() : '';
+    // Only store full Solana base58 addresses (skip legacy 6-char prefixes and CEX-tagged rows)
+    if (f.length < 32 || w.cex) continue;
+    const prev = byFunder.get(f) || { buyers: 0, pct: 0 };
+    prev.buyers += 1;
+    prev.pct += Number(w.pct || 0);
+    byFunder.set(f, prev);
+  }
+  if (!byFunder.size) return 0;
+  const up = db.prepare(`
+    INSERT INTO early_funder_hits (funder, mint, buyers_funded, total_pct, is_creator, seen_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(funder, mint) DO UPDATE SET
+      buyers_funded = excluded.buyers_funded,
+      total_pct = excluded.total_pct,
+      is_creator = excluded.is_creator,
+      seen_at = MAX(early_funder_hits.seen_at, excluded.seen_at)
+  `);
+  for (const [funder, agg] of byFunder.entries()) {
+    up.run(funder, mint, agg.buyers, Number(agg.pct.toFixed(2)), creator && funder === creator ? 1 : 0, seenAt);
+  }
+  return byFunder.size;
 }
 
 // Revival sweep: a token written off as dead can come back (2026-12-11: $Punch sat at 2% for 20 min, was marked
@@ -423,7 +463,10 @@ async function pollCurve() {
     }
     // Early buyers of fresh calls (bundle / fresh wallets / shared funder), read from chain in the background
     for (const r of db.prepare('SELECT mint, bonding_curve, creator, signal_at FROM curve_tokens WHERE signal_at >= ? AND early_json IS NULL AND bonding_curve IS NOT NULL').all(now - 30 * 60_000)) {
-      enqueueEarly(r, (out) => db.prepare('UPDATE curve_tokens SET early_json = ? WHERE mint = ?').run(JSON.stringify(out), r.mint));
+      enqueueEarly(r, (out) => {
+        db.prepare('UPDATE curve_tokens SET early_json = ? WHERE mint = ?').run(JSON.stringify(out), r.mint);
+        try { recordEarlyFunders(r.mint, r.creator, out, Number(r.signal_at || Date.now())); } catch {}
+      });
     }
     const reviving = (r) => r.revived_at && now - r.revived_at < REVIVE_WINDOW_MS;
 
@@ -610,6 +653,7 @@ async function pollMigrations() {
   const now = Date.now();
   try {
     db.prepare('DELETE FROM curve_migrations WHERE migrated_at < ?').run(now - 14 * 86400_000);
+    db.prepare('DELETE FROM early_funder_hits WHERE seen_at < ?').run(now - 30 * 86400_000);
     db.prepare('UPDATE curve_migrations SET done = 1 WHERE done = 0 AND migrated_at < ?').run(now - 24 * 3600_000);
     const rows = db.prepare('SELECT * FROM curve_migrations WHERE done = 0 ORDER BY migrated_at DESC LIMIT 400').all();
     const due = rows.filter((r) => {
@@ -793,7 +837,128 @@ function getCurveSnapshot() {
     calls: calls.slice(0, 80),
     topCalls: [...calls].sort((a, b) => b.maxX - a.maxX).slice(0, 10),
     migrations: getMigrationSnapshot(now),
-    insta: instaWatch.getInstaSnapshot(now)
+    insta: instaWatch.getInstaSnapshot(now),
+    funders: getFunderStats(now)
+  };
+}
+
+function getFunderStats(now = Date.now()) {
+  const rows = db.prepare(`
+    SELECT h.funder, h.mint, h.buyers_funded, h.total_pct, h.is_creator, h.seen_at,
+      c.symbol, c.signal_at, c.signal_mcap, c.post_peak_mcap, c.post_cur_mcap, c.migrated_at
+    FROM early_funder_hits h
+    JOIN curve_tokens c ON c.mint = h.mint
+    WHERE h.seen_at >= ?
+    ORDER BY h.seen_at DESC
+  `).all(now - 30 * 86400_000);
+
+  const byFunder = new Map();
+  const seenMints = new Set();
+  for (const r of rows) {
+    seenMints.add(r.mint);
+    if (!byFunder.has(r.funder)) byFunder.set(r.funder, []);
+    byFunder.get(r.funder).push(r);
+  }
+
+  let repeatFunders = 0;
+  let clusterFunders = 0;
+  const list = [];
+
+  for (const [funder, items] of byFunder.entries()) {
+    const tokens = items.length;
+    const clusterLaunches = items.filter((x) => Number(x.buyers_funded || 0) >= 2).length;
+    if (tokens >= 2) repeatFunders++;
+    if (clusterLaunches >= 1) clusterFunders++;
+    if (tokens < 2 && clusterLaunches < 1) continue;
+
+    let matured = 0;
+    let migrated = 0;
+    let hits2x = 0;
+    let hits3x = 0;
+    let hits5x = 0;
+    let dead = 0;
+    const xs = [];
+    let buyersSum = 0;
+    let pctSum = 0;
+    let lastSeen = 0;
+
+    for (const x of items) {
+      buyersSum += Number(x.buyers_funded || 1);
+      pctSum += Number(x.total_pct || 0);
+      if (Number(x.seen_at || 0) > lastSeen) lastSeen = Number(x.seen_at);
+      if (x.migrated_at) migrated++;
+      const entry = Number(x.signal_mcap || 0);
+      const peak = Number(x.post_peak_mcap || entry || 0);
+      const cur = Number(x.post_cur_mcap || 0);
+      const maxX = entry > 0 ? peak / entry : 1;
+      const isMatured = x.signal_at && (now - Number(x.signal_at) >= 2 * 3600_000);
+      if (entry > 0 && isMatured) {
+        matured++;
+        xs.push(maxX);
+        if (maxX >= 2) hits2x++;
+        if (maxX >= 3) hits3x++;
+        if (maxX >= 5) hits5x++;
+        if (cur > 0 && cur / entry <= 0.2) dead++;
+      }
+    }
+    xs.sort((a, b) => a - b);
+    const medianX = xs.length ? Number(xs[Math.floor(xs.length / 2)].toFixed(2)) : null;
+    const bestX = items.reduce((mx, x) => {
+      const e = Number(x.signal_mcap || 0);
+      const p = Number(x.post_peak_mcap || e || 0);
+      return Math.max(mx, e > 0 ? p / e : 1);
+    }, 1);
+
+    list.push({
+      funder,
+      tokens,
+      clusterLaunches,
+      avgBuyers: Number((buyersSum / tokens).toFixed(1)),
+      avgPct: Number((pctSum / tokens).toFixed(1)),
+      matured,
+      migrated,
+      hits2x,
+      hits3x,
+      hits5x,
+      dead,
+      pct2x: matured ? Math.round((hits2x / matured) * 100) : null,
+      pct3x: matured ? Math.round((hits3x / matured) * 100) : null,
+      pctMig: Math.round((migrated / tokens) * 100),
+      medianX,
+      bestX: Number(bestX.toFixed(2)),
+      lastSeen,
+      recent: items.slice(0, 4).map((x) => {
+        const e = Number(x.signal_mcap || 0);
+        const p = Number(x.post_peak_mcap || e || 0);
+        return {
+          symbol: x.symbol || x.mint.slice(0, 4),
+          mint: x.mint,
+          maxX: e > 0 ? Number((p / e).toFixed(1)) : 1,
+          buyers: Number(x.buyers_funded || 1),
+          mig: Boolean(x.migrated_at)
+        };
+      })
+    });
+  }
+
+  list.sort((a, b) => {
+    const aRep = a.tokens >= 2 ? 1 : 0;
+    const bRep = b.tokens >= 2 ? 1 : 0;
+    if (bRep !== aRep) return bRep - aRep;
+    if (b.hits2x !== a.hits2x) return b.hits2x - a.hits2x;
+    if (b.clusterLaunches !== a.clusterLaunches) return b.clusterLaunches - a.clusterLaunches;
+    if (b.tokens !== a.tokens) return b.tokens - a.tokens;
+    return (b.bestX || 0) - (a.bestX || 0);
+  });
+
+  return {
+    stats: {
+      tokensTracked: seenMints.size,
+      uniqueFunders: byFunder.size,
+      repeatFunders,
+      clusterFunders
+    },
+    list: list.slice(0, 30)
   };
 }
 

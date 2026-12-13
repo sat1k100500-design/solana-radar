@@ -1444,6 +1444,17 @@
         </table>
       </div>
     </div>
+    <div class="panel" id="curve-funders-panel">
+      <div class="panel-header"><div class="panel-title">🎯 Фандеры бандлов — команды на кривой (без бирж)</div></div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Кто финансирует свежие кошельки среди топ-8 ранних покупателей на кривой (горячие кошельки бирж и массовые выплаты исключены). Попадают фандеры с 2+ запусками или бандл-кластером (≥2 ранних кошелька в одном токене). Только статистика.</div>
+      <div id="curve-funders-stats"></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Фандер</th><th>Запусков</th><th>Миграций</th><th>2x+ / 3x+</th><th>Медиана / пик</th><th>Последние токены</th></tr></thead>
+          <tbody id="curve-funders-list"></tbody>
+        </table>
+      </div>
+    </div>
     <div class="panel">
       <div class="panel-header"><div class="panel-title">Сигналы и результат</div></div>
       <div class="tbl-wrap">
@@ -3925,6 +3936,42 @@ function renderBscCurve(cv) {
       <td class="mono">${t.vol ? Number(t.vol).toFixed(t.volSym === 'USD' ? 0 : 2) + ' ' + (t.volSym || '') : '—'}</td>
     </tr>`).join('') : '<tr><td colspan="5" class="text-muted" style="text-align:center;padding:18px">Сейчас нет токенов, заполнивших кривую хотя бы на 50%.</td></tr>';
 }
+function renderCurveFunders(cv) {
+  const statsEl = document.getElementById('curve-funders-stats');
+  const el = document.getElementById('curve-funders-list');
+  if (!statsEl || !el) return;
+  const fd = cv?.funders;
+  if (!fd) {
+    statsEl.innerHTML = '';
+    el.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:18px">Сбор полных адресов фандеров только запущен — первые команды появятся после нескольких новых сигналов кривой.</td></tr>';
+    return;
+  }
+  const st = fd.stats || {};
+  const kpis = [
+    ['Токенов с фандером', st.tokensTracked || 0],
+    ['Уникальных фандеров', st.uniqueFunders || 0],
+    ['Повторных (2+ токена)', st.repeatFunders || 0],
+    ['Бандл-кластеров (≥2 кош.)', st.clusterFunders || 0]
+  ];
+  statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;padding:2px 0 8px">' + kpis.map(([k, val]) =>
+    `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:15px">${val}</div></div>`
+  ).join('') + '</div>';
+  const list = fd.list || [];
+  el.innerHTML = list.length ? list.map((f) => {
+    const rec = (f.recent || []).map((t) => `<a href="https://gmgn.ai/sol/token/${t.mint}" target="_blank" rel="noopener" style="text-decoration:none"><span class="badge ${t.maxX >= 2 ? 'b-rev' : 'b-neutral'}" style="margin:1px 2px">${curveEsc(t.symbol)} ${Number(t.maxX || 1).toFixed(1)}x${t.buyers >= 2 ? ' · ' + t.buyers + 'к' : ''}</span></a>`).join('');
+    const p2 = f.pct2x != null ? `${f.pct2x}% (${f.hits2x}/${f.matured})` : '—';
+    const p3 = f.pct3x != null ? `${f.pct3x}% (${f.hits3x})` : '—';
+    const med = f.medianX != null ? `${Number(f.medianX).toFixed(2)}x` : '—';
+    return `<tr>
+      <td class="mono" style="font-size:11px"><a href="https://gmgn.ai/sol/address/${f.funder}" target="_blank" rel="noopener">${shortAddr(f.funder)}</a> <a href="https://solscan.io/account/${f.funder}" target="_blank" rel="noopener" class="text-muted" style="font-size:10px" title="Solscan">↗</a><div class="text-muted" style="font-size:10px">средн. ${f.avgBuyers} кош. • ${f.avgPct}% саплая</div></td>
+      <td class="mono">${f.tokens}${f.clusterLaunches ? `<div class="text-muted" style="font-size:10px">кластер: ${f.clusterLaunches}</div>` : ''}</td>
+      <td class="mono">${f.pctMig}% <span class="text-muted" style="font-size:10px">(${f.migrated}/${f.tokens})</span></td>
+      <td class="mono" style="font-size:11px"><span style="font-weight:700;color:${(f.pct2x || 0) >= 40 ? 'var(--success)' : 'var(--fg-muted)'}">${p2}</span><div class="text-muted" style="font-size:10px">3x+: ${p3}${f.hits5x ? ' • 5x+: ' + f.hits5x : ''}</div></td>
+      <td class="mono" style="font-size:11px">${med}<div class="text-muted" style="font-size:10px">пик ${Number(f.bestX || 1).toFixed(1)}x • слив ${f.dead || 0}</div></td>
+      <td style="font-size:11px">${rec || '—'}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:18px">Пока копим данные — здесь появятся фандеры с 2+ запусками или бандл-кластером (≥2 свежих кошелька на старте).</td></tr>';
+}
 function renderCurve() {
   const cv = STATE?.curve;
   const isBsc = activeChain === 'bsc';
@@ -3945,6 +3992,7 @@ function renderCurve() {
     paramsEl.innerHTML = '';
     callsEl.innerHTML = '';
     liveEl.innerHTML = '';
+    renderCurveFunders(null);
     return;
   }
   const f = cv.feed || {};
@@ -3959,6 +4007,7 @@ function renderCurve() {
   feedEl.innerHTML = `${(f.connected || chainOn) && !stale ? '🟢 поток pump.fun' : '🔴 поток не обновляется'}${srcTxt} • новых за час: ${f.createsLastHour || 0} • миграций: ${f.migrationsLastHour || 0} • на трекинге: ${f.trackedNow || 0}${covTxt} • ${fmtTimeHHMM(cv.updatedAt)}`;
   renderCurveTop(cv);
   renderInsta(cv);
+  renderCurveFunders(cv);
   const kpis = [
     ['Сигналов', st.total || 0], ['С итогом (≥2ч)', st.matured || 0], ['Мигрировали', (st.pctMigrated || 0) + '%'],
     ['2x+', (st.pct2x || 0) + '%'], ['5x+', (st.pct5x || 0) + '%'], ['10x+', (st.pct10x || 0) + '%'],

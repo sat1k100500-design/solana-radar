@@ -12,8 +12,10 @@
  */
 
 const { parseCreateLogs } = require('./pumpCreateFeed');
+const { KNOWN_CEX_WALLETS } = require('./config');
 
-const RPCS = ['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicnode.com'];
+const RPC_FULL = 'https://api.mainnet-beta.solana.com';
+const RPCS = [RPC_FULL, 'https://solana-rpc.publicnode.com'];
 const SPACING_MS = 140;
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const SUPPLY_RAW = 1e15; // 1B tokens, 6 decimals
@@ -23,18 +25,19 @@ const WALLETS = 8;
 
 let rr = 0;
 let lastAt = 0;
-async function rpc(method, params) {
+async function rpc(method, params, forceUrl = null) {
   let err;
   for (let attempt = 0; attempt < 4; attempt++) {
     const wait = lastAt + SPACING_MS - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastAt = Date.now();
-    const url = RPCS[rr++ % RPCS.length];
+    const url = forceUrl || RPCS[rr++ % RPCS.length];
     try {
       const res = await fetch(url, {
         method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(12_000),
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
       });
+      if (res.status === 429) throw new Error('429');
       const j = await res.json();
       if (j.error) throw new Error(j.error.message || 'rpc error');
       return j.result;
@@ -100,17 +103,30 @@ async function walletInfo(wallet, atMs) {
   if (info.capped) return info;
   // History fits in one page → its oldest tx is (usually) the first funding: who sent the SOL
   try {
-    const tx = await rpc('getTransaction', [oldest.signature, { encoding: 'json', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }]);
+    const txParams = [oldest.signature, { encoding: 'json', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }];
+    let tx = await rpc('getTransaction', txParams);
+    if (!tx) tx = await rpc('getTransaction', txParams, RPC_FULL);
     const keys = [...(tx?.transaction?.message?.accountKeys || []), ...(tx?.meta?.loadedAddresses?.writable || []), ...(tx?.meta?.loadedAddresses?.readonly || [])];
     const pre = tx?.meta?.preBalances || [];
     const post = tx?.meta?.postBalances || [];
     let best = null;
+    let receivers = 0;
     keys.forEach((k, i) => {
-      if (k === wallet) return;
       const delta = (post[i] ?? 0) - (pre[i] ?? 0);
+      if (delta > 10_000_000) receivers++;
+      if (k === wallet) return;
       if (delta < 0 && (!best || delta < best.delta)) best = { k, delta };
     });
-    if (best) info.funder = best.k;
+    if (best) {
+      if (KNOWN_CEX_WALLETS[best.k]) {
+        info.cex = KNOWN_CEX_WALLETS[best.k];
+      } else if (keys.length > 15 && receivers > 5) {
+        // Multi-recipient SOL disbursement in one tx = exchange hot-wallet batch payout, not a private team funder
+        info.cex = 'BatchCEX';
+      } else {
+        info.funder = best.k;
+      }
+    }
   } catch { /* no funder */ }
   return info;
 }
@@ -179,7 +195,14 @@ async function collectEarly({ mint, bonding_curve: bondingCurve, creator: creato
     freshWallets: wallets.filter((w) => !w.capped && (w.txs <= 10 || (w.ageMin != null && w.ageMin <= 120))).length,
     sharedFunderMax: funders.size ? Math.max(...funders.values()) : 0,
     funderIsCreator: wallets.filter((w) => w.funder && w.funder === creator).length,
-    wallets: wallets.map((w) => ({ pct: w.pct, txs: w.txs, capped: w.capped || undefined, ageMin: w.ageMin, f: w.funder ? w.funder.slice(0, 6) : undefined }))
+    wallets: wallets.map((w) => ({
+      pct: w.pct,
+      txs: w.txs,
+      capped: w.capped || undefined,
+      ageMin: w.ageMin,
+      f: w.funder || undefined,
+      cex: w.cex || undefined
+    }))
   });
 
   // What the early wallets still hold now (a bundle that already sold is no longer a threat; one still holding is)
