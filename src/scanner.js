@@ -213,7 +213,13 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     if (sec?.isBlacklisted) rejectReasons.push('Blacklist функция');
   } else {
     if (sec?.mintAuthority) rejectReasons.push('Mint authority active');
-    if (sec?.freezeAuthority) rejectReasons.push('Freeze authority active');
+    if (sec?.freezeAuthority) rejectReasons.push('Freeze authority active (чёрный список)');
+    if (Array.isArray(sec?.dangerousExtensions) && sec.dangerousExtensions.length) {
+      rejectReasons.push(`Token-2022 опасные права (${sec.dangerousExtensions.join(', ')})`);
+    }
+    if (Number(sec?.transferFeePct || 0) > 5) {
+      rejectReasons.push(`Token-2022 налог ${sec.transferFeePct}%`);
+    }
     // Staged pool (AU79/ACR/QRL family, 2026-12-10): a real pump.fun migration starts at liq/MCap ≈ 0.4 and only
     // falls as price rises, so liquidity ≥ 0.8 × MCap means a hand-made pool. Journal: 9 such entries, 9 ended in a rug.
     if (mcap > 0 && liquidity >= mcap * 0.8) {

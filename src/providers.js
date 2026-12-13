@@ -252,17 +252,102 @@ async function getGeckoPoolTrades(poolAddress, minUsd = 15, chain = 'solana') {
   });
 }
 
-// --- Solana RugCheck (Free, No Key) ---
+// --- Solana On-Chain Mint Safety (Free Public RPC) + RugCheck ---
+
+const solRpcLimiter = new RateLimiter(400);
+const SOL_PUBLIC_RPC = process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
+const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+
+async function getSolanaMintOnchainSafety(mint) {
+  if (!mint) return null;
+  return cached(`solmint:${mint}`, 900_000, async () => {
+    try {
+      const data = await solRpcLimiter.schedule(async () => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 6500);
+        try {
+          const res = await fetch(SOL_PUBLIC_RPC, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'accept': 'application/json' },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'getAccountInfo',
+              params: [mint, { encoding: 'jsonParsed' }]
+            }),
+            signal: ctrl.signal
+          });
+          if (!res.ok) return null;
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+      const val = data?.result?.value;
+      const info = val?.data?.parsed?.info;
+      if (!info) return null;
+
+      const isToken2022 = val.owner === TOKEN_2022_PROGRAM;
+      const extensions = Array.isArray(info.extensions) ? info.extensions : [];
+      const dangerousExtensions = [];
+      let transferFeePct = 0;
+
+      for (const ext of extensions) {
+        const name = String(ext?.extension || '');
+        if (name === 'permanentDelegate' && ext?.state?.delegate) {
+          dangerousExtensions.push('permanentDelegate');
+        } else if (name === 'pausableConfig') {
+          dangerousExtensions.push('pausableConfig');
+        } else if (name === 'transferHook' && ext?.state?.programId) {
+          dangerousExtensions.push('transferHook');
+        } else if (name === 'defaultAccountState' && String(ext?.state?.state || '').toLowerCase() === 'frozen') {
+          dangerousExtensions.push('defaultFrozen');
+        } else if (name === 'transferFeeConfig') {
+          const bps = Math.max(
+            Number(ext?.state?.newerTransferFee?.transferFeeBasisPoints || 0),
+            Number(ext?.state?.olderTransferFee?.transferFeeBasisPoints || 0)
+          );
+          transferFeePct = Number((bps / 100).toFixed(2));
+        }
+      }
+
+      return {
+        mintAuthority: info.mintAuthority || null,
+        freezeAuthority: info.freezeAuthority || null,
+        isToken2022,
+        dangerousExtensions,
+        transferFeePct
+      };
+    } catch {
+      return null;
+    }
+  });
+}
 
 async function getRugCheckReport(mint) {
   if (!mint) return null;
   return cached(`rug:${mint}`, 900_000, async () => {
-    try {
-      const data = await rugLimiter.schedule(() =>
+    const [rugRes, chainRes] = await Promise.allSettled([
+      rugLimiter.schedule(() =>
         fetchJson(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`)
-      );
-      if (!data || typeof data !== 'object') return null;
+      ),
+      getSolanaMintOnchainSafety(mint)
+    ]);
 
+    const data = rugRes.status === 'fulfilled' && rugRes.value && typeof rugRes.value === 'object' ? rugRes.value : null;
+    const onchain = chainRes.status === 'fulfilled' ? chainRes.value : null;
+    if (!data && !onchain) return null;
+
+    let top10Pct = -1;
+    let totalHolders = 0;
+    let creator = null;
+    let creatorPct = 0;
+    let devStatus = 'Unknown';
+    let insidersCount = 0;
+    let scoreNorm = -1;
+    const risks = [];
+
+    if (data) {
       const known = data.knownAccounts || {};
       const marketAddrs = new Set((data.markets || []).map((m) => m.pubkey).filter(Boolean));
       const nonLpHolders = (data.topHolders || []).filter((h) => {
@@ -272,31 +357,52 @@ async function getRugCheckReport(mint) {
         return true;
       });
 
-      const top10Pct = nonLpHolders.slice(0, 10).reduce((acc, h) => acc + Number(h.pct || 0), 0);
+      top10Pct = Number(nonLpHolders.slice(0, 10).reduce((acc, h) => acc + Number(h.pct || 0), 0).toFixed(2));
+      totalHolders = Number(data.totalHolders || 0);
       const totalSupply = Number(data.token?.supply || 0);
       const creatorBal = Number(data.creatorBalance || 0);
-      const creatorPct = totalSupply > 0 ? (creatorBal / totalSupply) * 100 : 0;
+      creatorPct = Number((totalSupply > 0 ? (creatorBal / totalSupply) * 100 : 0).toFixed(2));
+      creator = data.creator || null;
 
-      let devStatus = 'Sold (CTO)';
+      devStatus = 'Sold (CTO)';
       if (creatorPct >= 5) devStatus = `Holds ${creatorPct.toFixed(1)}%`;
       else if (creatorPct >= 0.2) devStatus = `Holds ${creatorPct.toFixed(2)}%`;
 
-      return {
-        chain: 'solana',
-        mintAuthority: data.token?.mintAuthority || null,
-        freezeAuthority: data.token?.freezeAuthority || null,
-        totalHolders: Number(data.totalHolders || 0),
-        top10Pct: Number(top10Pct.toFixed(2)),
-        creator: data.creator || null,
-        creatorPct: Number(creatorPct.toFixed(2)),
-        devStatus,
-        insidersCount: Number(data.graphInsidersDetected || 0),
-        scoreNorm: Number(data.score_normalised ?? data.score ?? 0),
-        risks: (data.risks || []).map((r) => ({ name: r.name, level: r.level, value: r.value || '' }))
-      };
-    } catch {
-      return null;
+      insidersCount = Number(data.graphInsidersDetected || 0);
+      scoreNorm = Number(data.score_normalised ?? data.score ?? 0);
+      for (const r of data.risks || []) {
+        risks.push({ name: r.name, level: r.level, value: r.value || '' });
+      }
     }
+
+    const mintAuthority = onchain?.mintAuthority || data?.token?.mintAuthority || null;
+    const freezeAuthority = onchain?.freezeAuthority || data?.token?.freezeAuthority || null;
+    const dangerousExtensions = onchain?.dangerousExtensions || [];
+    const transferFeePct = Number(onchain?.transferFeePct || 0);
+
+    if (dangerousExtensions.length) {
+      risks.push({ name: 'Token-2022 dangerous extensions', level: 'danger', value: dangerousExtensions.join(', ') });
+    }
+    if (transferFeePct > 0) {
+      risks.push({ name: 'Token-2022 Transfer Fee', level: transferFeePct > 5 ? 'danger' : 'warn', value: `${transferFeePct}%` });
+    }
+
+    return {
+      chain: 'solana',
+      mintAuthority,
+      freezeAuthority,
+      isToken2022: Boolean(onchain?.isToken2022),
+      dangerousExtensions,
+      transferFeePct,
+      totalHolders,
+      top10Pct,
+      creator,
+      creatorPct,
+      devStatus,
+      insidersCount,
+      scoreNorm,
+      risks
+    };
   });
 }
 

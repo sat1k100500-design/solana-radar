@@ -1,7 +1,7 @@
 'use strict';
 
 const { db, addLog } = require('./db');
-const { normalizeChain, normalizeAddress } = require('./config');
+const { PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
 const { getDexTokensBatch } = require('./providers');
 
 const START_BANKROLL_USD = Number(process.env.PAPER_BANKROLL_USD || 350);
@@ -409,12 +409,27 @@ function fmtPnl(trade) {
   return `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`;
 }
 
+function purgeInvalidPaperTrades() {
+  if (!PURGED_MINTS || !PURGED_MINTS.size) return 0;
+  let removed = 0;
+  const del = db.prepare('DELETE FROM paper_trades WHERE mint = ? OR LOWER(mint) = ?');
+  for (const m of PURGED_MINTS) {
+    const info = del.run(m, String(m).toLowerCase());
+    removed += Number(info?.changes || 0);
+  }
+  if (removed > 0) {
+    try { addLog('paper', `[PAPER] Удалено ${removed} невалидных сделок (чёрный список / опасный контракт)`); } catch {}
+  }
+  return removed;
+}
+
 /**
  * Fetches live DexScreener prices for all OPEN paper positions and updates SL / TP / PnL.
  * Makes 0 network calls when there are no open trades.
  */
 async function updatePaperPositions() {
   if (pollBusy) return { skipped: true };
+  purgeInvalidPaperTrades();
   const openRows = db.prepare(`SELECT * FROM paper_trades WHERE status = 'OPEN' ORDER BY opened_at ASC`).all();
   if (!openRows.length) return { checked: 0, closed: 0 };
 
@@ -616,6 +631,7 @@ module.exports = {
   classifyPaperSetup,
   maybeOpenPaperTrade,
   processTradeTick,
+  purgeInvalidPaperTrades,
   updatePaperPositions,
   startPaperMonitor,
   stopPaperMonitor,
