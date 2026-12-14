@@ -34,7 +34,7 @@ async function recordJournalPaths() {
 
   const ins = db.prepare('INSERT OR IGNORE INTO journal_path (journal_id, ts, mcap, liq) VALUES (?, ?, ?, ?)');
   let samples = 0;
-  for (const chain of ['solana', 'bsc']) {
+  for (const chain of ['solana', 'bsc', 'eth']) {
     const list = open.filter((r) => r.chain === chain);
     if (!list.length) continue;
     let pairs;

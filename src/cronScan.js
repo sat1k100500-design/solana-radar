@@ -40,7 +40,7 @@ async function main() {
     }
   }
 
-  for (const chain of ['solana', 'bsc']) {
+  for (const chain of ['solana', 'bsc', 'eth']) {
     try {
       const res = await runMarketScan(chain);
       console.log(`[cron] Market scan (${chain}):`, JSON.stringify(res));

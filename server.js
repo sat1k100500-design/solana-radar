@@ -20,7 +20,7 @@ const { getSetupAnalytics } = require('./src/setupAnalytics');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-const walletJobRunningByChain = { solana: false, bsc: false };
+const walletJobRunningByChain = { solana: false, bsc: false, eth: false };
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);

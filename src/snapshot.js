@@ -74,10 +74,13 @@ function buildFullSnapshot() {
     try { setupAnalytics = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.setupAnalytics || null; } catch {}
   }
 
+  const eth = buildChainSlice('eth');
+
   return {
     chains: {
       solana: sol,
-      bsc
+      bsc,
+      eth
     },
     // Backwards-compatible top-level aliases (Solana)
     radar: sol.radar,

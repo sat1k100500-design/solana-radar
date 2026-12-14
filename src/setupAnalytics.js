@@ -297,15 +297,19 @@ function getSetupAnalytics() {
     const isWalletFirst = c === 'solana' && !isRevival && smart >= 2 && mcap >= 40_000 && mcap <= 850_000 && (cvd <= 0 || cvd >= 48);
     const isFresh = c === 'solana' && ageH != null && ageH < 3;
     const isBscSmart = c === 'bsc' && mcap >= 40_000 && mcap < 250_000 && smart >= 2 && (cvd <= 0 || cvd >= 48);
+    const isEthRevival = c === 'eth' && ageH != null && ageH >= 336 && mcap >= 100_000 && mcap <= 850_000 && dd <= 55;
+    const isEthMaturePullback = c === 'eth' && !isEthRevival && ageH != null && ageH >= 3 && dd >= 15 && dd <= 55 && mcap >= 100_000 && mcap <= 850_000;
 
     return {
       row, f, c, mcap, dd, cvd, smart, ageH, pts, hasCleanPath,
-      isRevival, isMaturePullback, isMaturePullbackCore, isWalletFirst, isFresh, isBscSmart
+      isRevival, isMaturePullback, isMaturePullbackCore, isWalletFirst, isFresh, isBscSmart,
+      isEthRevival, isEthMaturePullback
     };
   });
 
   const solRows = rows.filter((x) => x.c === 'solana');
   const bscRows = rows.filter((x) => x.c === 'bsc');
+  const ethRows = rows.filter((x) => x.c === 'eth');
 
   const setupDefs = [
     {
@@ -353,6 +357,28 @@ function getSetupAnalytics() {
       items: rows.filter((x) => x.isWalletFirst)
     },
     {
+      id: 'eth_revival',
+      chain: 'eth',
+      icon: '⟠',
+      label: 'ETH Воскрешение (14d+)',
+      shortLabel: 'ETH Воскрешение',
+      rule: 'ETH, 14+ дней, $100–850K, DD ≤ 55%, SL -30%',
+      badge: 'OBS',
+      slPct: 0.30,
+      items: rows.filter((x) => x.isEthRevival)
+    },
+    {
+      id: 'eth_mature_pullback',
+      chain: 'eth',
+      icon: '⟠',
+      label: 'ETH Зрелый откат (3ч–14д)',
+      shortLabel: 'ETH Откат 3ч–14д',
+      rule: 'ETH, 3ч–14д, $100–850K, DD 15–55%, SL -40%',
+      badge: 'OBS',
+      slPct: 0.40,
+      items: rows.filter((x) => x.isEthMaturePullback)
+    },
+    {
       id: 'bsc_smart_early',
       chain: 'bsc',
       icon: '🟡',
@@ -395,6 +421,17 @@ function getSetupAnalytics() {
       badge: 'BASE',
       slPct: 0.30,
       items: bscRows
+    },
+    {
+      id: 'eth_all',
+      chain: 'eth',
+      icon: '⟠',
+      label: 'Весь журнал ETH (наблюдение)',
+      shortLabel: 'Весь ETH',
+      rule: 'все токены журнала ETH (3ч+, $100–850K), SL -35%',
+      badge: 'OBS',
+      slPct: 0.35,
+      items: ethRows
     }
   ];
 
@@ -403,6 +440,9 @@ function getSetupAnalytics() {
     'sol_mature_pullback',
     'sol_mature_pullback_core',
     'sol_wallet_first',
+    'eth_revival',
+    'eth_mature_pullback',
+    'eth_all',
     'bsc_smart_early'
   ]);
 
@@ -466,7 +506,9 @@ function getSetupAnalytics() {
       solTotal: solRows.length,
       solCleanPath: solRows.filter((x) => x.hasCleanPath).length,
       bscTotal: bscRows.length,
-      bscCleanPath: bscRows.filter((x) => x.hasCleanPath).length
+      bscCleanPath: bscRows.filter((x) => x.hasCleanPath).length,
+      ethTotal: ethRows.length,
+      ethCleanPath: ethRows.filter((x) => x.hasCleanPath).length
     },
     setups,
     ageBuckets

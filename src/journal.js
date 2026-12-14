@@ -1,5 +1,5 @@
 const { db, getSettings, addLog } = require('./db');
-const { CHAIN_META, PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
+const { CHAIN_META, PURGED_MINTS, normalizeChain, isEvmChain, normalizeAddress } = require('./config');
 const { getDexTokensBatch, getGeckoOhlcv } = require('./providers');
 
 /**
@@ -304,10 +304,12 @@ async function updateJournalOutcomes(chainFilter = null) {
       }
       updated++;
     }
-    try {
-      const { recalculateKeylessWallets } = require('./walletEngine');
-      recalculateKeylessWallets(c);
-    } catch {}
+    if (c !== 'eth') {
+      try {
+        const { recalculateKeylessWallets } = require('./walletEngine');
+        recalculateKeylessWallets(c);
+      } catch {}
+    }
   }
 
   return updated;
@@ -324,6 +326,7 @@ function isRugEntry(e) {
 
 function computeFactorAttribution(entries, chain = 'solana') {
   const c = normalizeChain(chain);
+  const isEvm = isEvmChain(c);
   const defs = [
     { id: 'fav', label: '★ Избранное', test: (e) => Boolean(e.is_favorite) },
     { id: 'score75', label: 'Score ≥ 75', test: (e) => Number(e.score || 0) >= 75 },
@@ -333,8 +336,8 @@ function computeFactorAttribution(entries, chain = 'solana') {
     { id: 'top10', label: 'Top-10 < 20%', test: (e) => Number(e.factors?.top10Pct ?? 99) >= 0 && Number(e.factors?.top10Pct ?? 99) < 20 },
     {
       id: 'cto',
-      label: c === 'bsc' ? 'Renounced / 0% Tax' : 'Dev: Sold (CTO)',
-      test: (e) => c === 'bsc'
+      label: isEvm ? 'Renounced / 0% Tax' : 'Dev: Sold (CTO)',
+      test: (e) => isEvm
         ? (String(e.factors?.devStatus || '').includes('Renounced') || (Number(e.factors?.buyTax ?? 99) === 0 && Number(e.factors?.sellTax ?? 99) === 0))
         : String(e.factors?.devStatus || '').includes('Sold')
     }

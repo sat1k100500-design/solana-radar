@@ -50,6 +50,29 @@ const BSC_BLACKLIST_MINTS = new Set([
   '0x0000000000000000000000000000000000000000'
 ]);
 
+// Known bluechips / stables / infrastructure tokens to ignore (Ethereum, lowercased)
+const ETH_BLACKLIST_MINTS = new Set([
+  '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', // WETH
+  '0xdac17f958d2ee523a2206206994597c13d831ec7', // USDT
+  '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', // USDC
+  '0x6b175474e89094c44da98b954eedeac495271d0f', // DAI
+  '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', // WBTC
+  '0xae7ab96520de3a18e5e111b5eaab095312d7fe84', // stETH
+  '0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0', // wstETH
+  '0xae78736cd615f374d3085123a210448e74fc6393', // rETH
+  '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf', // cbBTC
+  '0x514910771af9ca656af840dff83e8264ecf986ca', // LINK
+  '0x1f9840a85d5af5bf1d1762f925bdaddc4201f984', // UNI
+  '0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9', // AAVE
+  '0x6982508145454ce325ddbe47a25d4ec3d2311933', // PEPE
+  '0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce', // SHIB
+  '0xcf0c122c6b73ff809c693db761e7baebe62b6a2e', // FLOKI
+  '0x4c9edd5852cd905f086c759e8383e09bff1e68b3', // USDe
+  '0xc5f0f7b66764f6ec8c8dff7ba683102295e16409', // FDUSD
+  '0x000000000000000000000000000000000000dead',
+  '0x0000000000000000000000000000000000000000'
+]);
+
 const CHAIN_META = {
   solana: {
     id: 'solana',
@@ -71,7 +94,20 @@ const CHAIN_META = {
     dexId: 'bsc',
     geckoNetwork: 'bsc',
     gmgnPath: 'bsc',
-    bubblePath: 'bsc'
+    bubblePath: 'bsc',
+    evmChainId: 56
+  },
+  eth: {
+    id: 'eth',
+    label: 'ETH',
+    name: 'Ethereum',
+    nativeSymbol: 'ETH',
+    approxNativeUsd: 3200,
+    dexId: 'ethereum',
+    geckoNetwork: 'eth',
+    gmgnPath: 'eth',
+    bubblePath: 'eth',
+    evmChainId: 1
   }
 };
 
@@ -84,12 +120,19 @@ const PURGED_MINTS = new Set([
 
 function normalizeChain(chain) {
   const c = String(chain || '').toLowerCase().trim();
-  return c === 'bsc' || c === 'bnb' ? 'bsc' : 'solana';
+  if (c === 'bsc' || c === 'bnb') return 'bsc';
+  if (c === 'eth' || c === 'ethereum') return 'eth';
+  return 'solana';
+}
+
+function isEvmChain(chain) {
+  const c = normalizeChain(chain);
+  return c === 'bsc' || c === 'eth';
 }
 
 function normalizeAddress(addr, chain = 'solana') {
   const s = String(addr || '').trim();
-  return normalizeChain(chain) === 'bsc' ? s.toLowerCase() : s;
+  return isEvmChain(chain) ? s.toLowerCase() : s;
 }
 
 function isBlacklistedMint(addr, chain = 'solana') {
@@ -97,7 +140,9 @@ function isBlacklistedMint(addr, chain = 'solana') {
   const low = String(addr).toLowerCase();
   if (PURGED_MINTS.has(low) || PURGED_MINTS.has(addr)) return true;
   const c = normalizeChain(chain);
-  return c === 'bsc' ? BSC_BLACKLIST_MINTS.has(low) : BLACKLIST_MINTS.has(addr);
+  if (c === 'bsc') return BSC_BLACKLIST_MINTS.has(low);
+  if (c === 'eth') return ETH_BLACKLIST_MINTS.has(low);
+  return BLACKLIST_MINTS.has(addr);
 }
 
 // Known major CEX hot wallets on Solana for Fresh CEX funding detection
@@ -135,9 +180,11 @@ module.exports = {
   DEFAULT_SETTINGS,
   BLACKLIST_MINTS,
   BSC_BLACKLIST_MINTS,
+  ETH_BLACKLIST_MINTS,
   PURGED_MINTS,
   CHAIN_META,
   normalizeChain,
+  isEvmChain,
   normalizeAddress,
   isBlacklistedMint,
   KNOWN_CEX_WALLETS

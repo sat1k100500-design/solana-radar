@@ -493,6 +493,7 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
   const signalCandidates = [];
   for (const sig of activeSignals) {
     const c = normalizeChain(sig.chain);
+    if (c === 'eth') continue; // ETH runs in observer-only mode (no Telegram spam)
     const mint = normalizeAddress(sig.mint, c);
     if (!mint || isPurged(mint)) continue;
 

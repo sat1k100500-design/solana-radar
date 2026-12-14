@@ -153,9 +153,10 @@ async function main() {
       process.exit(EXIT_CODE_UPDATED);
     }
 
-    // ---- SLOW: outcomes, wallets, publish ----
+    // ---- SLOW: eth observer, outcomes, wallets, publish ----
     if (!yielding && Date.now() - lastSlow >= SLOW_MIN * 60_000) {
       lastSlow = Date.now();
+      await step('scan eth', () => runMarketScan('eth'));
       await step('paper sync', () => updatePaperPositions());
       await step('journal outcomes', () => updateJournalOutcomes());
       if (hasHelius) await step('wallets sol', () => runWalletDiscovery('solana', { maxHeliusAudits: 3 }));

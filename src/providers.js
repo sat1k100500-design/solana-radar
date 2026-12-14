@@ -1,5 +1,5 @@
 const { RateLimiter, TTLCache, fetchJson } = require('./rateLimiter');
-const { normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
+const { CHAIN_META, normalizeChain, isEvmChain, normalizeAddress, isBlacklistedMint } = require('./config');
 
 const dexLimiter = new RateLimiter(500); // <=120 req/min (Dexscreener blocked our IP on 2026-12-09 at ~350ms spacing)
 const geckoLimiter = new RateLimiter(2300); // ~26 req/min to stay safely under GeckoTerminal free tier
@@ -58,6 +58,7 @@ const dexMintCache = new Map(); // mint -> { pair|null, at }
 
 async function getDexCandidateMints(chain = 'solana') {
   const c = normalizeChain(chain);
+  const dexId = CHAIN_META[c]?.dexId || c;
   return cached(`dex:candidates:${c}`, 60_000, async () => {
     const urls = [
       'https://api.dexscreener.com/token-boosts/latest/v1',
@@ -71,7 +72,7 @@ async function getDexCandidateMints(chain = 'solana') {
         const data = await dexFetch(url);
         if (Array.isArray(data)) {
           for (const item of data) {
-            if (item?.chainId === c && item.tokenAddress && !isBlacklistedMint(item.tokenAddress, c)) {
+            if (item?.chainId === dexId && item.tokenAddress && !isBlacklistedMint(item.tokenAddress, c)) {
               mints.add(normalizeAddress(item.tokenAddress, c));
             }
           }
@@ -176,6 +177,7 @@ function effectivePairLiqUsd(pair) {
 
 async function getDexTokensBatch(mints, chain = 'solana') {
   const c = normalizeChain(chain);
+  const dexId = CHAIN_META[c]?.dexId || c;
   const unique = [...new Set(
     mints
       .filter((m) => m && !isBlacklistedMint(m, c))
@@ -197,7 +199,7 @@ async function getDexTokensBatch(mints, chain = 'solana') {
     const chunk = stale.slice(i, i + 30);
     let pairs;
     try {
-      const data = await dexFetch(`https://api.dexscreener.com/tokens/v1/${c}/${chunk.join(',')}`);
+      const data = await dexFetch(`https://api.dexscreener.com/tokens/v1/${dexId}/${chunk.join(',')}`);
       pairs = Array.isArray(data) ? data : [];
     } catch {
       continue; // unknown, not "no pair": don't cache, callers treat as missing this round
@@ -205,7 +207,7 @@ async function getDexTokensBatch(mints, chain = 'solana') {
 
     const best = new Map();
     for (const rawPair of pairs) {
-      if (rawPair?.chainId !== c || !rawPair?.baseToken?.address) continue;
+      if (rawPair?.chainId !== dexId || !rawPair?.baseToken?.address) continue;
       const pair = sanitizeDexPair(rawPair);
       const mint = normalizeAddress(pair.baseToken.address, c);
       const liq = effectivePairLiqUsd(pair);
@@ -233,20 +235,31 @@ async function getDexTokensBatch(mints, chain = 'solana') {
 
 async function getGeckoPools(chain = 'solana') {
   const c = normalizeChain(chain);
-  return cached(`gecko:pools:${c}`, 90_000, async () => {
-    const endpoints = c === 'bsc'
-      ? [
-          'https://api.geckoterminal.com/api/v2/networks/bsc/trending_pools?page=1',
-          'https://api.geckoterminal.com/api/v2/networks/bsc/new_pools?page=1',
-          'https://api.geckoterminal.com/api/v2/networks/bsc/dexes/pancakeswap_v2/pools?page=1&sort=h24_volume_usd_desc'
-        ]
-      : [
-          'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1',
-          'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=2',
-          'https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1&sort=h24_volume_usd_desc'
-        ];
+  const net = CHAIN_META[c]?.geckoNetwork || c;
+  const ttlMs = c === 'eth' ? 180_000 : 90_000;
+  return cached(`gecko:pools:${c}`, ttlMs, async () => {
+    let endpoints;
+    if (c === 'bsc') {
+      endpoints = [
+        'https://api.geckoterminal.com/api/v2/networks/bsc/trending_pools?page=1',
+        'https://api.geckoterminal.com/api/v2/networks/bsc/new_pools?page=1',
+        'https://api.geckoterminal.com/api/v2/networks/bsc/dexes/pancakeswap_v2/pools?page=1&sort=h24_volume_usd_desc'
+      ];
+    } else if (c === 'eth') {
+      // Lightweight observer mode: only 2 endpoints (trending + volume leaders, no fresh new_pools rugs)
+      endpoints = [
+        'https://api.geckoterminal.com/api/v2/networks/eth/trending_pools?page=1',
+        'https://api.geckoterminal.com/api/v2/networks/eth/pools?page=1&sort=h24_volume_usd_desc'
+      ];
+    } else {
+      endpoints = [
+        'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1',
+        'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=2',
+        'https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1&sort=h24_volume_usd_desc'
+      ];
+    }
 
-    const prefix = `${c}_`;
+    const prefix = `${net}_`;
     const results = [];
     const seen = new Set();
 
@@ -284,10 +297,11 @@ async function getGeckoSolanaPools() {
 async function getGeckoOhlcv(poolAddress, aggregate = 15, limit = 96, chain = 'solana') {
   if (!poolAddress) return [];
   const c = normalizeChain(chain);
+  const net = CHAIN_META[c]?.geckoNetwork || c;
   const pAddr = normalizeAddress(poolAddress, c);
   return cached(`gecko:ohlcv:${c}:${pAddr}:${aggregate}:${limit}`, 180_000, async () => {
     try {
-      const url = `https://api.geckoterminal.com/api/v2/networks/${c}/pools/${pAddr}/ohlcv/minute?aggregate=${aggregate}&limit=${limit}`;
+      const url = `https://api.geckoterminal.com/api/v2/networks/${net}/pools/${pAddr}/ohlcv/minute?aggregate=${aggregate}&limit=${limit}`;
       const res = await geckoLimiter.schedule(() => fetchJson(url));
       const list = res?.data?.attributes?.ohlcv_list || [];
       return [...list].sort((a, b) => a[0] - b[0]);
@@ -300,10 +314,11 @@ async function getGeckoOhlcv(poolAddress, aggregate = 15, limit = 96, chain = 's
 async function getGeckoPoolTrades(poolAddress, minUsd = 15, chain = 'solana') {
   if (!poolAddress) return [];
   const c = normalizeChain(chain);
+  const net = CHAIN_META[c]?.geckoNetwork || c;
   const pAddr = normalizeAddress(poolAddress, c);
   return cached(`gecko:trades:${c}:${pAddr}`, 120_000, async () => {
     try {
-      const url = `https://api.geckoterminal.com/api/v2/networks/${c}/pools/${pAddr}/trades?trade_volume_in_usd_greater_than=${minUsd}`;
+      const url = `https://api.geckoterminal.com/api/v2/networks/${net}/pools/${pAddr}/trades?trade_volume_in_usd_greater_than=${minUsd}`;
       const res = await geckoLimiter.schedule(() => fetchJson(url));
       return (res?.data || []).map((item) => {
         const a = item.attributes || {};
@@ -481,7 +496,7 @@ async function getRugCheckReport(mint) {
   });
 }
 
-// --- BSC / BNB Chain Security: GoPlus Security + Honeypot.is (Free, No Key) ---
+// --- EVM (BSC / Ethereum) Security: GoPlus Security + Honeypot.is (Free, No Key) ---
 
 const ZERO_OR_DEAD = new Set([
   '',
@@ -490,16 +505,18 @@ const ZERO_OR_DEAD = new Set([
   '0x0000000000000000000000000000000000000001'
 ]);
 
-async function getBscSecurityReport(address) {
+async function getEvmSecurityReport(address, chain = 'bsc') {
   if (!address) return null;
+  const c = normalizeChain(chain);
+  const evmChainId = CHAIN_META[c]?.evmChainId || 56;
   const addr = address.toLowerCase();
-  return cached(`bscsec:${addr}`, 900_000, async () => {
+  return cached(`evmsec:${c}:${addr}`, 900_000, async () => {
     const [gpRes, hpRes] = await Promise.allSettled([
       bscSecLimiter.schedule(() =>
-        fetchJson(`https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=${addr}`)
+        fetchJson(`https://api.gopluslabs.io/api/v1/token_security/${evmChainId}?contract_addresses=${addr}`)
       ),
       bscSecLimiter.schedule(() =>
-        fetchJson(`https://api.honeypot.is/v2/IsHoneypot?address=${addr}&chainID=56`)
+        fetchJson(`https://api.honeypot.is/v2/IsHoneypot?address=${addr}&chainID=${evmChainId}`)
       )
     ]);
 
@@ -533,7 +550,7 @@ async function getBscSecurityReport(address) {
     // Calculate non-LP, non-burn Top-10 holders % from GoPlus (do NOT blind-drop all contracts or Top10 becomes 0%)
     let top10Pct = -1;
     if (Array.isArray(gp?.holders) && gp.holders.length) {
-      const lpTagRe = /(pancake|uniswap|biswap|apeswap|thena|pool|pair|\blp\b|burn|dead|lock|four\.?meme|router|vault|null|staking|bridge)/i;
+      const lpTagRe = /(pancake|uniswap|sushiswap|biswap|apeswap|thena|pool|pair|\blp\b|burn|dead|lock|four\.?meme|router|vault|null|staking|bridge|gnosis|treasury)/i;
       const nonLp = gp.holders.filter((h) => {
         const a = String(h.address || '').toLowerCase();
         if (ZERO_OR_DEAD.has(a)) return false;
@@ -573,7 +590,7 @@ async function getBscSecurityReport(address) {
     if (!openSource) risks.push({ name: 'Unverified contract', level: 'warn', value: 'Not open-source' });
 
     return {
-      chain: 'bsc',
+      chain: c,
       mintAuthority: isMintable ? 'mintable' : null,
       freezeAuthority: (isBlacklisted || transferPausable) ? 'blacklist' : null,
       isHoneypot,
@@ -604,9 +621,13 @@ async function getBscSecurityReport(address) {
   });
 }
 
+async function getBscSecurityReport(address) {
+  return getEvmSecurityReport(address, 'bsc');
+}
+
 async function getTokenSecurityReport(mint, chain = 'solana') {
-  return normalizeChain(chain) === 'bsc'
-    ? getBscSecurityReport(mint)
+  return isEvmChain(chain)
+    ? getEvmSecurityReport(mint, chain)
     : getRugCheckReport(mint);
 }
 
@@ -730,6 +751,7 @@ module.exports = {
   getGeckoPoolTrades,
   getRugCheckReport,
   getBscSecurityReport,
+  getEvmSecurityReport,
   getTokenSecurityReport,
   getHeliusWalletSwaps,
   getHeliusWalletFunding,

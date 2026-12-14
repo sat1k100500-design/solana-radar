@@ -1,5 +1,5 @@
 const { db, getSettings, addLog } = require('./db');
-const { CHAIN_META, normalizeChain, normalizeAddress, isBlacklistedMint } = require('./config');
+const { CHAIN_META, normalizeChain, isEvmChain, normalizeAddress, isBlacklistedMint } = require('./config');
 const {
   getDexCandidateMints,
   getDexTokensBatch,
@@ -17,10 +17,11 @@ const {
 const { recordSignalToJournal } = require('./journal');
 const { maybeOpenPaperTrade } = require('./paperTrader');
 
-const scanInProgressByChain = { solana: false, bsc: false };
+const scanInProgressByChain = { solana: false, bsc: false, eth: false };
 const lastScanStatsByChain = {
   solana: { lastRunAt: null, scannedCandidates: 0, rejectedDead: 0, activeSignals: 0 },
-  bsc: { lastRunAt: null, scannedCandidates: 0, rejectedDead: 0, activeSignals: 0 }
+  bsc: { lastRunAt: null, scannedCandidates: 0, rejectedDead: 0, activeSignals: 0 },
+  eth: { lastRunAt: null, scannedCandidates: 0, rejectedDead: 0, activeSignals: 0 }
 };
 
 /**
@@ -177,10 +178,12 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     }
   }
 
-  if (rawTrades.length) {
+  if (rawTrades.length && c !== 'eth') {
     recordOrganicTrades({ mint, symbol, poolAddress, mcap }, tradeFlow, c);
   }
-  const smart = getTokenSmartActivity(mint, tradeFlow.organicTrades, c);
+  const smart = c === 'eth'
+    ? { trackedCount: 0, holdingCount: 0, tierSCount: 0, cleanWhales: 0, inside: [], summary: 'Наблюдение (без смартов)' }
+    : getTokenSmartActivity(mint, tradeFlow.organicTrades, c);
 
   const prevSnap = db.prepare(`
     SELECT total_holders FROM token_snapshots
@@ -196,9 +199,10 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   `).run(mint, mcap, priceUsd, liquidity, vol1h, totalHolders, Date.now(), c);
 
   // --- Kill-Switch checks (eliminate dead / scam / honeypot / tax-farm / wash-bot tokens) ---
+  const isEvm = isEvmChain(c);
   const rejectReasons = [];
   const priceChange24h = Number(pair.priceChange?.h24 || 0);
-  if (c === 'bsc') {
+  if (isEvm) {
     if (sec?.isHoneypot) rejectReasons.push('Honeypot (нельзя продать)');
     if (sec?.ownerCanChangeBalance) rejectReasons.push('Owner может менять балансы');
     if (sec?.hiddenOwner) rejectReasons.push('Скрытый владелец (фейк renounce)');
@@ -211,6 +215,10 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     if (sec?.isMintable) rejectReasons.push('Mintable контракт');
     if (sec?.isProxy) rejectReasons.push('Proxy контракт');
     if (sec?.isBlacklisted) rejectReasons.push('Blacklist функция');
+    if (c === 'eth' && !opts.manualCheck) {
+      if (ageHours > 0 && ageHours < 3) rejectReasons.push('Свежая пара (<3ч) — жёсткий фильтр ETH');
+      if (structure.drawdownPct > 65 && !structure.isReversal) rejectReasons.push(`Глубокий слив (${Math.round(structure.drawdownPct)}% > 65%)`);
+    }
   } else {
     if (sec?.mintAuthority) rejectReasons.push('Mint authority active');
     if (sec?.freezeAuthority) rejectReasons.push('Freeze authority active (чёрный список)');
@@ -290,7 +298,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
       else if (sec.top10Pct > 16) sc -= 5;
     }
 
-    if (c === 'bsc') {
+    if (isEvm) {
       if (sec.isHoneypot || sec.ownerCanChangeBalance) sc = 5;
       if (sec.hiddenOwner) sc -= 35;
       if (sec.canTakeBack) sc -= 25;
@@ -321,7 +329,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   const structScore = structure.structureScore;
 
   // 5. Data-driven Mid-Cap Edge modifier (calibrated on live journal_path SL/TP backtest):
-  //    Solana: mature pairs (>=3h) on healthy pullback (DD 15–55%) in $150k–$600k have 0% instant rugs & +31..40%/trade EV;
+  //    Solana & ETH: mature pairs (>=3h) on healthy pullback (DD 15–55%) in $150k–$600k have 0% instant rugs & +31..40%/trade EV;
   //            veteran revivals (>=14d old cults regaining volume / higher lows, e.g. Punch 17.5x, PENGUIN 3.5x) have 0% rugs
   //            and shallow ~-22% median drawdown; fresh pairs (<3h) near ATH (<15% DD) have 65% instant rugs & -21%/trade EV.
   //    BSC:    <$250k with >=2 smart wallets has 33% 2x+ and 10% rugs; >=$250k has 3.8% 2x+.
@@ -330,10 +338,11 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   let isVeteranRevival = false;
   const dd = Number(structure.drawdownPct || 0);
   const volSpike24h = vol24h > 0 ? vol1h / (vol24h / 24) : 0;
-  if (c === 'solana') {
+  if (c === 'solana' || c === 'eth') {
+    const revivalMinVol1h = c === 'eth' ? 4000 : 12000;
     const hasRevivalMomentum = structure.isStaircase
       || Number(structure.volWakeupRatio || 0) >= 0.85
-      || (volSpike24h >= 2.0 && vol1h >= 12000);
+      || (volSpike24h >= 2.0 && vol1h >= revivalMinVol1h);
     isVeteranRevival = ageHours >= 14 * 24
       && mcap >= 100000 && mcap <= 850000
       && !structure.isFallingKnife
@@ -380,7 +389,10 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     else if (mcap >= 250000) edgeTag = '⚠️ BSC >$250K';
   }
 
-  const baseComposite = Math.round(smartScore * 0.35 + volScore * 0.25 + safetyScore * 0.25 + structScore * 0.15);
+  // On ETH observer mode (no wallet tracking), rebalance weights so smartScore=30 doesn't artificially depress good tokens
+  const baseComposite = c === 'eth'
+    ? Math.round(volScore * 0.35 + safetyScore * 0.40 + structScore * 0.25)
+    : Math.round(smartScore * 0.35 + volScore * 0.25 + safetyScore * 0.25 + structScore * 0.15);
   const compositeScore = Math.max(0, Math.min(100, baseComposite + edgeDelta));
 
   // Stream classification
@@ -410,12 +422,18 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   const status = rejectReasons.length ? 'REJECTED' : 'ACTIVE';
   const payload = {
     chain: c,
-    pillars: [
-      { name: 'Smart Money Flow (35%)', val: smartScore, color: 'var(--success)' },
-      { name: 'Качество объема & CVD (25%)', val: volScore, color: 'var(--info)' },
-      { name: c === 'bsc' ? 'Контракт & Анти-Honeypot (25%)' : 'Холдеры & Анти-бандл (25%)', val: safetyScore, color: 'var(--chart-3)' },
-      { name: 'Структура базы / Тренд (15%)', val: structScore, color: 'var(--warning)' }
-    ],
+    pillars: c === 'eth'
+      ? [
+          { name: 'Контракт & Анти-Honeypot (40%)', val: safetyScore, color: 'var(--chart-3)' },
+          { name: 'Качество объема & CVD (35%)', val: volScore, color: 'var(--info)' },
+          { name: 'Структура базы / Тренд (25%)', val: structScore, color: 'var(--warning)' }
+        ]
+      : [
+          { name: 'Smart Money Flow (35%)', val: smartScore, color: 'var(--success)' },
+          { name: 'Качество объема & CVD (25%)', val: volScore, color: 'var(--info)' },
+          { name: isEvm ? 'Контракт & Анти-Honeypot (25%)' : 'Холдеры & Анти-бандл (25%)', val: safetyScore, color: 'var(--chart-3)' },
+          { name: 'Структура базы / Тренд (15%)', val: structScore, color: 'var(--warning)' }
+        ],
     edgeTag,
     edgeDelta,
     isVeteranRevival,
@@ -424,7 +442,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     volWakeupRatio: structure.volWakeupRatio,
     walletsInside: smart.inside,
     risks: sec?.risks || [],
-    security: c === 'bsc' && sec ? {
+    security: isEvm && sec ? {
       buyTax: sec.buyTax,
       sellTax: sec.sellTax,
       isHoneypot: sec.isHoneypot,
@@ -532,7 +550,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
       }
     });
 
-    if (opts.allowPaper !== false) {
+    if (opts.allowPaper !== false && c !== 'eth') {
       try {
         maybeOpenPaperTrade({
           chain: c,
@@ -577,7 +595,14 @@ async function runMarketScan(chain = 'solana') {
   scanInProgressByChain[c] = true;
   const settings = getSettings();
   const startedAt = Date.now();
-  addLog('scanner', `[${meta.label}] Старт сканирования (MCap $${Math.round(settings.minMcap / 1000)}K–$${Math.round(settings.maxMcap / 1000)}K, Liq ≥ $${Math.round(settings.minLiquidity / 1000)}K)...`);
+  const isEthObserver = c === 'eth';
+  const scanMinMcap = isEthObserver ? 100000 : settings.minMcap;
+  const scanMaxMcap = isEthObserver ? 850000 : settings.maxMcap;
+  const scanMinLiq = isEthObserver ? Math.max(settings.minLiquidity, 25000) : (c === 'bsc' ? Math.min(settings.minLiquidity, 15000) : settings.minLiquidity);
+  const scanMinVol = isEthObserver ? 3000 : (c === 'bsc' ? Math.min(settings.minVolume1h, 4000) : settings.minVolume1h);
+  const scanMinAgeMin = isEthObserver ? 180 : settings.minAgeMinutes;
+
+  addLog('scanner', `[${meta.label}] Старт сканирования (MCap $${Math.round(scanMinMcap / 1000)}K–$${Math.round(scanMaxMcap / 1000)}K, Liq ≥ $${Math.round(scanMinLiq / 1000)}K${isEthObserver ? ', возраст ≥ 3ч' : ''})...`);
 
   try {
     const [dexMints, geckoPools] = await Promise.all([
@@ -585,7 +610,7 @@ async function runMarketScan(chain = 'solana') {
       getGeckoPools(c)
     ]);
 
-    const smartMints = db.prepare(`
+    const smartMints = isEthObserver ? [] : db.prepare(`
       SELECT DISTINCT last_token_mint AS mint FROM wallets
       WHERE COALESCE(chain, 'solana') = ? AND is_banned = 0 AND tier IN ('S', 'A', 'CEX')
         AND last_token_mint IS NOT NULL AND last_token_mint != ''
@@ -593,7 +618,7 @@ async function runMarketScan(chain = 'solana') {
     `).all(c).map((r) => normalizeAddress(r.mint, c));
 
     const recentWalletFirstCutoff = Date.now() - 6 * 3600 * 1000;
-    const recentSmartTradeMints = db.prepare(`
+    const recentSmartTradeMints = isEthObserver ? [] : db.prepare(`
       SELECT wt.mint, COUNT(DISTINCT wt.wallet) AS smart_cnt
       FROM wallet_trades wt
       INNER JOIN wallets w ON w.address = wt.wallet AND COALESCE(w.chain, 'solana') = COALESCE(wt.chain, 'solana')
@@ -620,29 +645,25 @@ async function runMarketScan(chain = 'solana') {
     const preFiltered = [];
     let rejectedPre = 0;
 
-    // BSC mid-cap memes can have slightly lower 1h vol than peak Solana pumps, so scale gracefully if strict filter yields < 3
-    const minVol = c === 'bsc' ? Math.min(settings.minVolume1h, 4000) : settings.minVolume1h;
-    const minLiq = c === 'bsc' ? Math.min(settings.minLiquidity, 15000) : settings.minLiquidity;
-
     for (const pair of dexMap.values()) {
       const pairMint = normalizeAddress(pair.baseToken?.address || '', c);
       const isWalletFirst = walletFirstCountByMint.has(pairMint);
       const mcap = Number(pair.marketCap || pair.fdv || 0);
       const liq = Number(pair.liquidity?.usd || 0);
       const vol1h = Number(pair.volume?.h1 || 0);
-      const ageMin = pair.pairCreatedAt ? (Date.now() - Number(pair.pairCreatedAt)) / 60000 : 9999;
+      const ageMin = pair.pairCreatedAt ? (Date.now() - Number(pair.pairCreatedAt)) / 60000 : (isEthObserver ? 0 : 9999);
 
       // Wallet-First 2.0 tokens get slightly wider entry tolerance (earlier detection before DexScreener trends)
-      const effMinMcap = isWalletFirst ? Math.min(settings.minMcap, 50000) : settings.minMcap;
-      const effMinVol = isWalletFirst ? Math.min(minVol, 3000) : minVol;
-      const effMinLiq = isWalletFirst ? Math.min(minLiq, 12000) : minLiq;
+      const effMinMcap = isWalletFirst ? Math.min(scanMinMcap, 50000) : scanMinMcap;
+      const effMinVol = isWalletFirst ? Math.min(scanMinVol, 3000) : scanMinVol;
+      const effMinLiq = isWalletFirst ? Math.min(scanMinLiq, 12000) : scanMinLiq;
 
       if (
         mcap < effMinMcap ||
-        mcap > settings.maxMcap ||
+        mcap > scanMaxMcap ||
         liq < effMinLiq ||
         vol1h < effMinVol ||
-        ageMin < settings.minAgeMinutes
+        ageMin < scanMinAgeMin
       ) {
         rejectedPre++;
         continue;
@@ -658,7 +679,8 @@ async function runMarketScan(chain = 'solana') {
       if (bWf !== aWf) return bWf - aWf;
       return Number(b.volume?.h1 || 0) - Number(a.volume?.h1 || 0);
     });
-    const batch = preFiltered.slice(0, 10);
+    const maxBatch = isEthObserver ? 5 : 10;
+    const batch = preFiltered.slice(0, maxBatch);
 
     let activeCount = 0;
     let rejectedKill = 0;
@@ -666,7 +688,7 @@ async function runMarketScan(chain = 'solana') {
     for (const pair of batch) {
       try {
         const mint = normalizeAddress(pair.baseToken.address, c);
-        const res = await evaluateCandidate(pair, settings, geckoPoolByMint.get(mint) || null, c);
+        const res = await evaluateCandidate(pair, settings, geckoPoolByMint.get(mint) || null, c, { allowPaper: !isEthObserver });
         if (res.status === 'ACTIVE') activeCount++;
         else rejectedKill++;
       } catch (err) {
@@ -674,7 +696,9 @@ async function runMarketScan(chain = 'solana') {
       }
     }
 
-    recalculateKeylessWallets(c);
+    if (!isEthObserver) {
+      recalculateKeylessWallets(c);
+    }
     await pruneDeadActiveSignals(c);
 
     lastScanStatsByChain[c] = {
@@ -963,7 +987,11 @@ function extractTokenAddressAndChain(input, fallbackChain = 'solana') {
   const s = String(input || '').trim();
   const evmMatch = s.match(/0x[a-fA-F0-9]{40}/);
   if (evmMatch) {
-    return { address: evmMatch[0].toLowerCase(), chain: 'bsc' };
+    const low = s.toLowerCase();
+    let chain = normalizeChain(fallbackChain) === 'eth' ? 'eth' : 'bsc';
+    if (/\/(ethereum|eth)\//i.test(low)) chain = 'eth';
+    else if (/\/(bsc|bnb)\//i.test(low)) chain = 'bsc';
+    return { address: evmMatch[0].toLowerCase(), chain };
   }
   const solMatches = s.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g);
   if (solMatches && solMatches.length) {
@@ -973,39 +1001,51 @@ function extractTokenAddressAndChain(input, fallbackChain = 'solana') {
 }
 
 /**
- * On-demand check for ANY user-provided Solana or BNB (BSC) token CA or DexScreener/GMGN URL.
- * Auto-detects chain from the address format!
+ * On-demand check for ANY user-provided Solana, BNB (BSC), or Ethereum token CA or DexScreener/GMGN URL.
+ * Auto-detects chain from the address format and URL!
  */
 async function checkSingleToken(rawInput, preferredChain = 'solana') {
-  const { address: addr, chain: c } = extractTokenAddressAndChain(rawInput, preferredChain);
+  let { address: addr, chain: c } = extractTokenAddressAndChain(rawInput, preferredChain);
   if (!addr) {
-    throw new Error('Не найден корректный CA (вставь адрес Solana или 0x... BNB, либо ссылку DexScreener/GMGN)');
+    throw new Error('Не найден корректный CA (вставь адрес Solana или 0x... BNB/ETH, либо ссылку DexScreener/GMGN)');
+  }
+
+  const settings = getSettings();
+  const findPair = async (chainId) => {
+    const dexId = CHAIN_META[chainId]?.dexId || chainId;
+    const dexMap = await getDexTokensBatch([addr], chainId);
+    let found = dexMap.get(addr) || [...dexMap.values()][0] || null;
+    if (!found) {
+      try {
+        const res = await fetch(`https://api.dexscreener.com/latest/dex/pairs/${dexId}/${addr}`);
+        if (res.ok) {
+          const data = await res.json();
+          const pairs = Array.isArray(data?.pairs) ? data.pairs : (data?.pair ? [data.pair] : []);
+          const rawPair = pairs.find((p) => p?.chainId === dexId && p?.baseToken?.address) || null;
+          found = rawPair ? require('./providers').sanitizeDexPair(rawPair) : null;
+        }
+      } catch {}
+    }
+    return found;
+  };
+
+  let pair = await findPair(c);
+  if (!pair && isEvmChain(c)) {
+    const altChain = c === 'eth' ? 'bsc' : 'eth';
+    const altPair = await findPair(altChain);
+    if (altPair) {
+      pair = altPair;
+      c = altChain;
+    }
   }
 
   const meta = CHAIN_META[c];
-  const settings = getSettings();
-  let pair = null;
-  const dexMap = await getDexTokensBatch([addr], c);
-  pair = dexMap.get(addr) || [...dexMap.values()][0] || null;
-
-  if (!pair) {
-    try {
-      const res = await fetch(`https://api.dexscreener.com/latest/dex/pairs/${c}/${addr}`);
-      if (res.ok) {
-        const data = await res.json();
-        const pairs = Array.isArray(data?.pairs) ? data.pairs : (data?.pair ? [data.pair] : []);
-        const rawPair = pairs.find((p) => p?.chainId === c && p?.baseToken?.address) || null;
-        pair = rawPair ? require('./providers').sanitizeDexPair(rawPair) : null;
-      }
-    } catch {}
-  }
-
   if (!pair || !pair.baseToken?.address) {
     throw new Error(`Токен не найден на DexScreener (${meta.name}). Проверь адрес CA.`);
   }
 
-  const res = await evaluateCandidate(pair, settings, pair.pairAddress || null, c, { allowPaper: false });
-  recalculateKeylessWallets(c);
+  const res = await evaluateCandidate(pair, settings, pair.pairAddress || null, c, { allowPaper: false, manualCheck: true });
+  if (c !== 'eth') recalculateKeylessWallets(c);
 
   const row = db.prepare(`SELECT * FROM signals WHERE mint = ?`).get(res.mint);
   let signal = null;

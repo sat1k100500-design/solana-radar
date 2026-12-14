@@ -161,6 +161,10 @@
     border-color: rgba(240, 185, 11, 0.45);
     color: #F0B90B;
   }
+  .app-icon.eth {
+    border-color: rgba(98, 126, 234, 0.55);
+    color: #627EEA;
+  }
   .brand h1 {
     font-size: 27px;
     font-weight: 700;
@@ -169,7 +173,7 @@
     white-space: nowrap;
   }
 
-  /* Chain Segmented Switcher (SOL | BNB) */
+  /* Chain Segmented Switcher (SOL | BNB | ETH) */
   .chain-switch {
     display: inline-flex;
     align-items: center;
@@ -207,6 +211,10 @@
   .chain-btn.active[data-chain="bsc"] {
     background: #F0B90B;
     color: #09090B;
+  }
+  .chain-btn.active[data-chain="eth"] {
+    background: #627EEA;
+    color: #FFFFFF;
   }
 
   /* Desktop Capsule Tabs */
@@ -1172,6 +1180,7 @@
         <div class="chain-switch" id="chain-switch" role="tablist" aria-label="Сеть">
           <button class="chain-btn active" data-chain="solana" type="button">◎ SOL</button>
           <button class="chain-btn" data-chain="bsc" type="button">◈ BNB</button>
+          <button class="chain-btn" data-chain="eth" type="button">⟠ ETH</button>
         </div>
       </div>
       <div class="tabs">
@@ -1768,7 +1777,11 @@ const CHAIN_CFG = {
   },
   bsc: {
     id: 'bsc', label: 'BNB', title: 'BNB Radar', name: 'BNB Chain', icon: '◈',
-    native: 'BNB', nativeUsd: 620, dex: 'bsc', gecko: 'bsc', gmgn: 'bsc', bubble: 'bsc'
+    native: 'BNB', nativeUsd: 620, dex: 'bsc', gecko: 'bsc', gmgn: 'bsc', bubble: 'bsc', evmChainId: 56
+  },
+  eth: {
+    id: 'eth', label: 'ETH', title: 'ETH Radar', name: 'Ethereum', icon: '⟠',
+    native: 'ETH', nativeUsd: 3200, dex: 'ethereum', gecko: 'eth', gmgn: 'eth', bubble: 'eth', evmChainId: 1
   }
 };
 
@@ -1795,6 +1808,27 @@ const BLACKLIST_BSC = new Set([
   '0x000000000000000000000000000000000000dead',
   '0x0000000000000000000000000000000000000000'
 ]);
+const BLACKLIST_ETH = new Set([
+  '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', // WETH
+  '0xdac17f958d2ee523a2206206994597c13d831ec7', // USDT
+  '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', // USDC
+  '0x6b175474e89094c44da98b954eedeac495271d0f', // DAI
+  '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', // WBTC
+  '0xae7ab96520de3a18e5e111b5eaab095312d7fe84', // stETH
+  '0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0', // wstETH
+  '0xae78736cd615f374d3085123a210448e74fc6393', // rETH
+  '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf', // cbBTC
+  '0x514910771af9ca656af840dff83e8264ecf986ca', // LINK
+  '0x1f9840a85d5af5bf1d1762f925bdaddc4201f984', // UNI
+  '0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9', // AAVE
+  '0x6982508145454ce325ddbe47a25d4ec3d2311933', // PEPE
+  '0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce', // SHIB
+  '0xcf0c122c6b73ff809c693db761e7baebe62b6a2e', // FLOKI
+  '0x4c9edd5852cd905f086c759e8383e09bff1e68b3', // USDe
+  '0xc5f0f7b66764f6ec8c8dff7ba683102295e16409', // FDUSD
+  '0x000000000000000000000000000000000000dead',
+  '0x0000000000000000000000000000000000000000'
+]);
 const ZERO_OR_DEAD = new Set([
   '',
   '0x0000000000000000000000000000000000000000',
@@ -1802,11 +1836,20 @@ const ZERO_OR_DEAD = new Set([
   '0x0000000000000000000000000000000000000001'
 ]);
 
-function normChain(c) { return (c === 'bsc' || c === 'bnb') ? 'bsc' : 'solana'; }
-function normAddr(a, c) { const s = String(a || '').trim(); return normChain(c) === 'bsc' ? s.toLowerCase() : s; }
+function normChain(c) {
+  const s = String(c || '').toLowerCase().trim();
+  if (s === 'bsc' || s === 'bnb') return 'bsc';
+  if (s === 'eth' || s === 'ethereum') return 'eth';
+  return 'solana';
+}
+function isEvm(c) { const n = normChain(c); return n === 'bsc' || n === 'eth'; }
+function normAddr(a, c) { const s = String(a || '').trim(); return isEvm(c) ? s.toLowerCase() : s; }
 function isBlacklisted(a, c) {
   if (!a) return true;
-  return normChain(c) === 'bsc' ? BLACKLIST_BSC.has(a.toLowerCase()) : BLACKLIST_SOL.has(a);
+  const n = normChain(c);
+  if (n === 'bsc') return BLACKLIST_BSC.has(a.toLowerCase());
+  if (n === 'eth') return BLACKLIST_ETH.has(a.toLowerCase());
+  return BLACKLIST_SOL.has(a);
 }
 
 const CHAIN_KEY = 'meme_radar_chain_v1';
@@ -2039,7 +2082,7 @@ const BSTORE = (() => {
     logs: [],
     paper: null,
     setupAnalytics: null,
-    chains: { solana: emptyChainStore(), bsc: emptyChainStore() }
+    chains: { solana: emptyChainStore(), bsc: emptyChainStore(), eth: emptyChainStore() }
   };
   try {
     const rawV2 = localStorage.getItem(LS_KEY);
@@ -2047,7 +2090,7 @@ const BSTORE = (() => {
       const p = JSON.parse(rawV2);
       base.settings = { ...DEFAULT_CFG, ...(p.settings || {}) };
       base.logs = Array.isArray(p.logs) ? p.logs : [];
-      for (const c of ['solana', 'bsc']) {
+      for (const c of ['solana', 'bsc', 'eth']) {
         if (p.chains && p.chains[c]) {
           base.chains[c] = { ...emptyChainStore(), ...p.chains[c], scanInProgress: false, walletJobRunning: false };
         }
@@ -2077,6 +2120,7 @@ const BSTORE = (() => {
     if (sn.chains) {
       hydrateChainSlice(base.chains.solana, sn.chains.solana, sn.snapshotAt, 'solana');
       hydrateChainSlice(base.chains.bsc, sn.chains.bsc, sn.snapshotAt, 'bsc');
+      if (sn.chains.eth) hydrateChainSlice(base.chains.eth, sn.chains.eth, sn.snapshotAt, 'eth');
     } else {
       hydrateChainSlice(base.chains.solana, sn, sn.snapshotAt, 'solana');
     }
@@ -2093,7 +2137,7 @@ function getCS(c = activeChain) { return BSTORE.chains[normChain(c)]; }
 function saveBStore() {
   try {
     const out = { settings: BSTORE.settings, logs: BSTORE.logs.slice(0, 50), chains: {} };
-    for (const c of ['solana', 'bsc']) {
+    for (const c of ['solana', 'bsc', 'eth']) {
       const cs = BSTORE.chains[c];
       out.chains[c] = {
         signals: cs.signals.slice(0, 30),
@@ -2264,17 +2308,24 @@ function rebuildBrowserWallets(chain = activeChain) {
 function extractAddrAndChainBrowser(input, fallback = activeChain) {
   const s = String(input || '').trim();
   const evm = s.match(/0x[a-fA-F0-9]{40}/);
-  if (evm) return { addr: evm[0].toLowerCase(), chain: 'bsc' };
+  if (evm) {
+    const low = s.toLowerCase();
+    let chain = normChain(fallback) === 'eth' ? 'eth' : 'bsc';
+    if (/\/(ethereum|eth)\//i.test(low)) chain = 'eth';
+    else if (/\/(bsc|bnb)\//i.test(low)) chain = 'bsc';
+    return { addr: evm[0].toLowerCase(), chain };
+  }
   const sol = s.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g);
   if (sol && sol.length) return { addr: sol[sol.length - 1], chain: 'solana' };
   return { addr: null, chain: normChain(fallback) };
 }
 
-async function fetchBscSecurityBrowser(addr) {
+async function fetchBscSecurityBrowser(addr, chain = 'bsc') {
   const low = addr.toLowerCase();
+  const evmChainId = CHAIN_CFG[normChain(chain)]?.evmChainId || 56;
   const [gpR, hpR] = await Promise.allSettled([
-    safeFetchJson(`https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=${low}`, 9000),
-    safeFetchJson(`https://api.honeypot.is/v2/IsHoneypot?address=${low}&chainID=56`, 9000)
+    safeFetchJson(`https://api.gopluslabs.io/api/v1/token_security/${evmChainId}?contract_addresses=${low}`, 9000),
+    safeFetchJson(`https://api.honeypot.is/v2/IsHoneypot?address=${low}&chainID=${evmChainId}`, 9000)
   ]);
   const gp = gpR.status === 'fulfilled' ? (gpR.value?.result?.[low] || null) : null;
   const hp = hpR.status === 'fulfilled' ? (hpR.value || null) : null;
@@ -2374,8 +2425,8 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     }).filter(t => t.wallet && (t.kind === 'buy' || t.kind === 'sell'));
   } catch {}
 
-  if (c === 'bsc') {
-    try { sec = await fetchBscSecurityBrowser(mint); } catch {}
+  if (isEvm(c)) {
+    try { sec = await fetchBscSecurityBrowser(mint, c); } catch {}
   } else {
     try {
       const dr = await safeFetchJson(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`);
@@ -2432,7 +2483,7 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
       tf.uniqueBuyers = b1; tf.uniqueSellers = s1;
       tf.avgBuyUsd = Number(((vol1h * (b1 / (b1 + s1))) / Math.max(1, b1)).toFixed(1));
     }
-  } else {
+  } else if (c !== 'eth') {
     for (const b of tf.hft) if (!cs.bannedBots.includes(b)) cs.bannedBots.push(b);
     for (const t of tf.organic) {
       if (t.volumeUsd >= 75) cs.walletTrades.push({ wallet: t.wallet, mint, symbol, kind: t.kind, usd: t.volumeUsd, mcap, ts: t.ts });
@@ -2446,13 +2497,15 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   const wInside = [];
   const wFlow = new Map();
   const freshCutoff = Date.now() - 6 * 3600 * 1000;
-  for (const t of tf.organic) {
-    if (t.ts && t.ts < freshCutoff) continue;
-    const info = wMap.get(t.wallet);
-    if (!info) continue;
-    if (!wFlow.has(t.wallet)) wFlow.set(t.wallet, { info, buy: 0, sell: 0 });
-    const f = wFlow.get(t.wallet);
-    if (t.kind === 'buy') f.buy += t.volumeUsd; else f.sell += t.volumeUsd;
+  if (c !== 'eth') {
+    for (const t of tf.organic) {
+      if (t.ts && t.ts < freshCutoff) continue;
+      const info = wMap.get(t.wallet);
+      if (!info) continue;
+      if (!wFlow.has(t.wallet)) wFlow.set(t.wallet, { info, buy: 0, sell: 0 });
+      const f = wFlow.get(t.wallet);
+      if (t.kind === 'buy') f.buy += t.volumeUsd; else f.sell += t.volumeUsd;
+    }
   }
   let trackedCount = 0, holdCount = 0;
   for (const [addr, f] of wFlow.entries()) {
@@ -2471,12 +2524,14 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   }
 
   const whaleAgg = new Map();
-  for (const t of tf.organic) {
-    if (t.ts && t.ts < freshCutoff) continue;
-    if (wMap.has(t.wallet)) continue;
-    if (!whaleAgg.has(t.wallet)) whaleAgg.set(t.wallet, { buy: 0, sell: 0 });
-    const w = whaleAgg.get(t.wallet);
-    if (t.kind === 'buy') w.buy += t.volumeUsd; else w.sell += t.volumeUsd;
+  if (c !== 'eth') {
+    for (const t of tf.organic) {
+      if (t.ts && t.ts < freshCutoff) continue;
+      if (wMap.has(t.wallet)) continue;
+      if (!whaleAgg.has(t.wallet)) whaleAgg.set(t.wallet, { buy: 0, sell: 0 });
+      const w = whaleAgg.get(t.wallet);
+      if (t.kind === 'buy') w.buy += t.volumeUsd; else w.sell += t.volumeUsd;
+    }
   }
   let cleanWhales = 0;
   for (const [addr, w] of whaleAgg.entries()) {
@@ -2506,7 +2561,7 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   const ch6h = Number(pair.priceChange?.h6 || 0);
   const ch24h = Number(pair.priceChange?.h24 || 0);
   const vol24 = Number(pair.volume?.h24 || 0);
-  if (c === 'bsc') {
+  if (isEvm(c)) {
     if (sec?.isHoneypot) rejs.push('Honeypot (нельзя продать)');
     if (sec?.ownerCanChangeBalance) rejs.push('Owner может менять балансы');
     if (sec?.hiddenOwner) rejs.push('Скрытый владелец (фейк renounce)');
@@ -2517,6 +2572,7 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     if (sec?.isMintable) rejs.push('Mintable контракт');
     if (sec?.isProxy) rejs.push('Proxy контракт');
     if (sec?.isBlacklisted) rejs.push('Blacklist функция');
+    if (c === 'eth' && !isManualCheck && ageHours > 0 && ageHours < 3) rejs.push('Свежая пара (<3ч) — жёсткий фильтр ETH');
   } else {
     if (sec?.mintAuthority) rejs.push('Mint active');
     if (sec?.freezeAuthority) rejs.push('Freeze active');
@@ -2547,7 +2603,7 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   if (sec) {
     let sc = 90;
     if (sec.top10Pct >= 0) sc -= (sec.top10Pct > 25 ? 24 : sec.top10Pct > 20 ? 12 : 0);
-    if (c === 'bsc') {
+    if (isEvm(c)) {
       if (sec.isHoneypot || sec.ownerCanChangeBalance) sc = 5;
       if (sec.hiddenOwner) sc -= 35;
       if (sec.canTakeBack) sc -= 25;
@@ -2564,9 +2620,11 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     }
     safeSc = Math.max(10, Math.min(100, sc));
   }
-  const prevStruct = ohlcv.length < 4 ? Number(prevSig?.pillars?.[3]?.val || 0) : 0;
+  const prevStruct = ohlcv.length < 4 ? Number(prevSig?.pillars?.[prevSig.pillars.length - 1]?.val || 0) : 0;
   const structSc = prevStruct > 0 ? prevStruct : (isRev ? 86 : isStair ? 82 : isStable ? 68 : isKnife ? 20 : 50);
-  const score = Math.round(smartSc * 0.35 + volSc * 0.25 + safeSc * 0.25 + structSc * 0.15);
+  const score = c === 'eth'
+    ? Math.round(volSc * 0.35 + safeSc * 0.40 + structSc * 0.25)
+    : Math.round(smartSc * 0.35 + volSc * 0.25 + safeSc * 0.25 + structSc * 0.15);
 
   let stream = 'reversal', stream_label = 'Reversal -60..80%';
   if (holdCount >= 1 && isStair) { stream = 'wallet'; stream_label = 'Восходящий тренд + смарт'; }
@@ -2583,9 +2641,11 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
   if (priceUsd && spark[spark.length - 1] !== priceUsd) spark.push(priceUsd);
 
   const status = rejs.length ? 'REJECTED' : 'ACTIVE';
-  const smartSummary = trackedCount
-    ? `${trackedCount} смарт(ов) • ${holdCount}/${trackedCount} держат`
-    : (cleanWhales ? `${cleanWhales} кит(ов) >$1.2K держат` : 'Смарт-входов пока нет');
+  const smartSummary = c === 'eth'
+    ? 'Наблюдение (без смартов)'
+    : trackedCount
+      ? `${trackedCount} смарт(ов) • ${holdCount}/${trackedCount} держат`
+      : (cleanWhales ? `${cleanWhales} кит(ов) >$1.2K держат` : 'Смарт-входов пока нет');
 
   const sigObj = {
     chain: c, mint, pool_address: poolAddr, symbol, dex_id: pair.dexId || meta.dex,
@@ -2600,19 +2660,25 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
     status, reject_reason: rejs.join('; ') || null,
     rangeNotes, isManualCheck,
     risks: sec?.risks || [],
-    security: c === 'bsc' && sec ? {
+    security: isEvm(c) && sec ? {
       buyTax: sec.buyTax, sellTax: sec.sellTax, isHoneypot: sec.isHoneypot,
       openSource: sec.openSource, ownerRenounced: sec.ownerRenounced
     } : null,
     updated_at: Date.now(),
     sparkline: spark, volWakeupRatio: 1, walletsInside: wInside,
     dexUrl: pair.url || `https://dexscreener.com/${meta.dex}/${mint}`,
-    pillars: [
-      { name: 'Smart Money Flow (35%)', val: smartSc, color: 'var(--success-fill)' },
-      { name: 'Качество объема & CVD (25%)', val: volSc, color: 'var(--info)' },
-      { name: c === 'bsc' ? 'Контракт & Анти-Honeypot (25%)' : 'Холдеры & Анти-бандл (25%)', val: safeSc, color: 'var(--purple)' },
-      { name: 'Структура базы / Тренд (15%)', val: structSc, color: 'var(--warning-fill)' }
-    ]
+    pillars: c === 'eth'
+      ? [
+          { name: 'Контракт & Анти-Honeypot (40%)', val: safeSc, color: 'var(--purple)' },
+          { name: 'Качество объема & CVD (35%)', val: volSc, color: 'var(--info)' },
+          { name: 'Структура базы / Тренд (25%)', val: structSc, color: 'var(--warning-fill)' }
+        ]
+      : [
+          { name: 'Smart Money Flow (35%)', val: smartSc, color: 'var(--success-fill)' },
+          { name: 'Качество объема & CVD (25%)', val: volSc, color: 'var(--info)' },
+          { name: isEvm(c) ? 'Контракт & Анти-Honeypot (25%)' : 'Холдеры & Анти-бандл (25%)', val: safeSc, color: 'var(--purple)' },
+          { name: 'Структура базы / Тренд (15%)', val: structSc, color: 'var(--warning-fill)' }
+        ]
   };
 
   if ((status === 'ACTIVE' || isManualCheck) && !isPurgedMint(mint)) {
@@ -2640,24 +2706,35 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
 }
 
 async function checkBrowserTokenByCA(rawInput) {
-  const { addr, chain: c } = extractAddrAndChainBrowser(rawInput, activeChain);
-  if (!addr) throw new Error('Вставь корректный CA (Solana или 0x... BNB) либо ссылку DexScreener/GMGN');
-  const meta = CHAIN_CFG[c];
+  let { addr, chain: c } = extractAddrAndChainBrowser(rawInput, activeChain);
+  if (!addr) throw new Error('Вставь корректный CA (Solana или 0x... BNB/ETH) либо ссылку DexScreener/GMGN');
 
-  let pair = null;
-  try {
-    const pairs = await safeFetchJson(`https://api.dexscreener.com/tokens/v1/${meta.dex}/${addr}`);
-    if (Array.isArray(pairs) && pairs.length) {
-      pair = pairs.filter(p => p?.chainId === meta.dex).sort((a, b) => Number(b?.liquidity?.usd || 0) - Number(a?.liquidity?.usd || 0))[0] || null;
-    }
-  } catch {}
-  if (!pair) {
+  const findPair = async (chainId) => {
+    const m = CHAIN_CFG[chainId];
+    let found = null;
     try {
-      const data = await safeFetchJson(`https://api.dexscreener.com/latest/dex/pairs/${meta.dex}/${addr}`);
-      const list = Array.isArray(data?.pairs) ? data.pairs : (data?.pair ? [data.pair] : []);
-      pair = list.find(p => p?.chainId === meta.dex && p?.baseToken?.address) || null;
+      const pairs = await safeFetchJson(`https://api.dexscreener.com/tokens/v1/${m.dex}/${addr}`);
+      if (Array.isArray(pairs) && pairs.length) {
+        found = pairs.filter(p => p?.chainId === m.dex).sort((a, b) => Number(b?.liquidity?.usd || 0) - Number(a?.liquidity?.usd || 0))[0] || null;
+      }
     } catch {}
+    if (!found) {
+      try {
+        const data = await safeFetchJson(`https://api.dexscreener.com/latest/dex/pairs/${m.dex}/${addr}`);
+        const list = Array.isArray(data?.pairs) ? data.pairs : (data?.pair ? [data.pair] : []);
+        found = list.find(p => p?.chainId === m.dex && p?.baseToken?.address) || null;
+      } catch {}
+    }
+    return found;
+  };
+
+  let pair = await findPair(c);
+  if (!pair && isEvm(c)) {
+    const alt = c === 'eth' ? 'bsc' : 'eth';
+    const altPair = await findPair(alt);
+    if (altPair) { pair = altPair; c = alt; }
   }
+  const meta = CHAIN_CFG[c];
   if (!pair || !pair.baseToken?.address) {
     throw new Error(`Токен не найден на DexScreener (${meta.name}). Проверь адрес CA.`);
   }
@@ -2685,7 +2762,14 @@ async function runBrowserScan(chain = activeChain) {
   if (cs.scanInProgress) return;
   cs.scanInProgress = true;
   const cfg = BSTORE.settings;
-  bLog('scanner', `[${meta.label}] Direct Browser скан (MCap $${Math.round(cfg.minMcap/1000)}K–$${Math.round(cfg.maxMcap/1000)}K)...`);
+  const isEthObs = c === 'eth';
+  const scanMinMcap = isEthObs ? 100000 : cfg.minMcap;
+  const scanMaxMcap = isEthObs ? 850000 : cfg.maxMcap;
+  const scanMinLiq = isEthObs ? Math.max(cfg.minLiquidity, 25000) : (c === 'bsc' ? Math.min(cfg.minLiquidity, 15000) : cfg.minLiquidity);
+  const scanMinVol = isEthObs ? 3000 : (c === 'bsc' ? Math.min(cfg.minVolume1h, 4000) : cfg.minVolume1h);
+  const scanMinAgeMin = isEthObs ? 180 : cfg.minAgeMinutes;
+
+  bLog('scanner', `[${meta.label}] Direct Browser скан (MCap $${Math.round(scanMinMcap/1000)}K–$${Math.round(scanMaxMcap/1000)}K${isEthObs ? ', возраст ≥ 3ч' : ''})...`);
   syncBrowserStateToUI();
 
   try {
@@ -2693,20 +2777,30 @@ async function runBrowserScan(chain = activeChain) {
     const geckoPoolByMint = new Map();
     const prefix = meta.gecko + '_';
 
-    const reqs = c === 'bsc'
-      ? [
-          safeFetchJson('https://api.dexscreener.com/token-boosts/latest/v1'),
-          safeFetchJson('https://api.dexscreener.com/token-profiles/latest/v1'),
-          safeFetchJson('https://api.dexscreener.com/latest/dex/search?q=4444'),
-          safeFetchJson('https://api.dexscreener.com/latest/dex/search?q=pancakeswap'),
-          safeFetchJson('https://api.geckoterminal.com/api/v2/networks/bsc/trending_pools?page=1'),
-          safeFetchJson('https://api.geckoterminal.com/api/v2/networks/bsc/new_pools?page=1')
-        ]
-      : [
-          safeFetchJson('https://api.dexscreener.com/token-boosts/latest/v1'),
-          safeFetchJson('https://api.dexscreener.com/token-profiles/latest/v1'),
-          safeFetchJson('https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1')
-        ];
+    let reqs;
+    if (c === 'bsc') {
+      reqs = [
+        safeFetchJson('https://api.dexscreener.com/token-boosts/latest/v1'),
+        safeFetchJson('https://api.dexscreener.com/token-profiles/latest/v1'),
+        safeFetchJson('https://api.dexscreener.com/latest/dex/search?q=4444'),
+        safeFetchJson('https://api.dexscreener.com/latest/dex/search?q=pancakeswap'),
+        safeFetchJson('https://api.geckoterminal.com/api/v2/networks/bsc/trending_pools?page=1'),
+        safeFetchJson('https://api.geckoterminal.com/api/v2/networks/bsc/new_pools?page=1')
+      ];
+    } else if (c === 'eth') {
+      reqs = [
+        safeFetchJson('https://api.dexscreener.com/token-boosts/latest/v1'),
+        safeFetchJson('https://api.dexscreener.com/token-profiles/latest/v1'),
+        safeFetchJson('https://api.geckoterminal.com/api/v2/networks/eth/trending_pools?page=1'),
+        safeFetchJson('https://api.geckoterminal.com/api/v2/networks/eth/pools?page=1&sort=h24_volume_usd_desc')
+      ];
+    } else {
+      reqs = [
+        safeFetchJson('https://api.dexscreener.com/token-boosts/latest/v1'),
+        safeFetchJson('https://api.dexscreener.com/token-profiles/latest/v1'),
+        safeFetchJson('https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1')
+      ];
+    }
 
     const settled = await Promise.allSettled(reqs);
     for (const r of settled) {
@@ -2750,22 +2844,20 @@ async function runBrowserScan(chain = activeChain) {
       } catch {}
     }
 
-    const minVol = c === 'bsc' ? Math.min(cfg.minVolume1h, 4000) : cfg.minVolume1h;
-    const minLiq = c === 'bsc' ? Math.min(cfg.minLiquidity, 15000) : cfg.minLiquidity;
     const cands = [];
     let rejPre = 0;
     for (const p of byMint.values()) {
       const mcap = Number(p.marketCap || p.fdv || 0);
       const liq = Number(p.liquidity?.usd || 0);
       const v1h = Number(p.volume?.h1 || 0);
-      const ageMin = p.pairCreatedAt ? (Date.now() - Number(p.pairCreatedAt)) / 60000 : 9999;
-      if (mcap < cfg.minMcap || mcap > cfg.maxMcap || liq < minLiq || v1h < minVol || ageMin < cfg.minAgeMinutes) {
+      const ageMin = p.pairCreatedAt ? (Date.now() - Number(p.pairCreatedAt)) / 60000 : (isEthObs ? 0 : 9999);
+      if (mcap < scanMinMcap || mcap > scanMaxMcap || liq < scanMinLiq || v1h < scanMinVol || ageMin < scanMinAgeMin) {
         rejPre++; continue;
       }
       cands.push(p);
     }
     cands.sort((a, b) => Number(b.volume?.h1 || 0) - Number(a.volume?.h1 || 0));
-    const batch = cands.slice(0, 6);
+    const batch = cands.slice(0, isEthObs ? 5 : 6);
     bLog('scanner', `[${meta.label}] Найдено ${byMint.size} пар → в диапазоне ${cands.length} → разбираю топ ${batch.length}...`);
 
     let rejKill = 0;
@@ -3034,8 +3126,8 @@ function getFactorDefs(chain = activeChain) {
     { id: 'top10', label: 'Top-10 < 20%', test: e => Number(e.factors?.top10Pct ?? 99) >= 0 && Number(e.factors?.top10Pct ?? 99) < 20 },
     {
       id: 'cto',
-      label: c === 'bsc' ? 'Renounced / 0% Tax' : 'Dev: Sold (CTO)',
-      test: e => c === 'bsc'
+      label: isEvm(c) ? 'Renounced / 0% Tax' : 'Dev: Sold (CTO)',
+      test: e => isEvm(c)
         ? (String(e.factors?.devStatus || '').includes('Renounced') || (Number(e.factors?.buyTax ?? 99) === 0 && Number(e.factors?.sellTax ?? 99) === 0))
         : String(e.factors?.devStatus || '').includes('Sold')
     }
@@ -3236,6 +3328,7 @@ function updateChainChrome() {
   if (iconEl) {
     iconEl.textContent = meta.icon;
     iconEl.classList.toggle('bnb', activeChain === 'bsc');
+    iconEl.classList.toggle('eth', activeChain === 'eth');
   }
   const titleEl = document.getElementById('brand-title');
   if (titleEl) titleEl.textContent = meta.title;
@@ -3246,15 +3339,17 @@ function updateChainChrome() {
   });
 
   const lblW = document.getElementById('lbl-w-addr');
-  if (lblW) lblW.textContent = activeChain === 'bsc' ? 'BNB (0x...) адрес кошелька' : 'Solana адрес кошелька';
+  if (lblW) lblW.textContent = isEvm(activeChain) ? `${meta.label} (0x...) адрес кошелька` : 'Solana адрес кошелька';
   const inW = document.getElementById('in-w-addr');
-  if (inW) inW.placeholder = activeChain === 'bsc' ? 'Например: 0x71C...' : 'Например: 8xQm...';
+  if (inW) inW.placeholder = isEvm(activeChain) ? 'Например: 0x71C...' : 'Например: 8xQm...';
 
   const bannerTxt = document.getElementById('helius-banner-text');
   if (bannerTxt) {
-    bannerTxt.innerHTML = activeChain === 'bsc'
-      ? 'BNB Smart Chain работает без API-ключей: смарт-кошельки собираются из живых свопов PancakeSwap / Four.meme (GeckoTerminal), а контракты проверяются через <strong>GoPlus + Honeypot.is</strong>.'
-      : 'Режим без ключа: кошельки автоматически собираются из живых свопов GeckoTerminal (с анти-MEV фильтром). При запуске на ПК с бесплатным <strong>Helius API Key</strong> включается 14-дневный аудит Winrate, Hold Time, PnL и Fresh CEX.';
+    bannerTxt.innerHTML = activeChain === 'eth'
+      ? 'Ethereum работает в лёгком режиме наблюдения (3ч+, $100–850K, Liq ≥ $25K, GoPlus + Honeypot.is) — смарт-кошельки для ETH отключены, чтобы не нагружать API. Результаты пишутся в <strong>Журнал и Аналитику сетапов</strong>.'
+      : activeChain === 'bsc'
+        ? 'BNB Smart Chain работает без API-ключей: смарт-кошельки собираются из живых свопов PancakeSwap / Four.meme (GeckoTerminal), а контракты проверяются через <strong>GoPlus + Honeypot.is</strong>.'
+        : 'Режим без ключа: кошельки автоматически собираются из живых свопов GeckoTerminal (с анти-MEV фильтром). При запуске на ПК с бесплатным <strong>Helius API Key</strong> включается 14-дневный аудит Winrate, Hold Time, PnL и Fresh CEX.';
   }
 }
 
@@ -3293,7 +3388,7 @@ function buildSparkline(series) {
   const area = line + ` L${pts[pts.length - 1].x.toFixed(1)},${h - 10} L${pts[0].x.toFixed(1)},${h - 10} Z`;
   const last = pts[pts.length - 1];
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-  const strokeColor = activeChain === 'bsc' ? '#F0B90B' : (isLight ? '#141417' : '#FFFFFF');
+  const strokeColor = activeChain === 'bsc' ? '#F0B90B' : activeChain === 'eth' ? '#627EEA' : (isLight ? '#141417' : '#FFFFFF');
   return `
     <svg viewBox="0 0 ${w} ${h}" width="100%" height="110" style="display:block">
       <defs>
@@ -3444,9 +3539,11 @@ function renderRadar() {
 
   const list = document.getElementById('signal-list');
   if (!signals.length) {
-    const scanSrc = activeChain === 'bsc'
-      ? 'Four.meme + PancakeSwap + GoPlus + Honeypot.is'
-      : 'DexScreener + GeckoTerminal + RugCheck';
+    const scanSrc = activeChain === 'eth'
+      ? 'Uniswap + DexScreener + GeckoTerminal + GoPlus + Honeypot.is (наблюдение 3ч+)'
+      : activeChain === 'bsc'
+        ? 'Four.meme + PancakeSwap + GoPlus + Honeypot.is'
+        : 'DexScreener + GeckoTerminal + RugCheck';
     list.innerHTML = `<div class="empty">${
       radarFilter === 'fav'
         ? 'В избранном пока пусто. Нажми ☆ на любом токене, чтобы закрепить его здесь и в истории.'
@@ -3505,7 +3602,7 @@ function renderRadar() {
     const fav = isFavMint(s.mint);
     const symSafe = escapeAttr(s.symbol);
     const sec = s.security;
-    const taxChip = (activeChain === 'bsc' && sec && sec.buyTax != null)
+    const taxChip = (isEvm(activeChain) && sec && sec.buyTax != null)
       ? `<span class="chk">Tax: <strong class="${(sec.buyTax > 5 || sec.sellTax > 5) ? 'text-danger' : (sec.buyTax === 0 && sec.sellTax === 0) ? 'text-success' : 'text-warning'}">${sec.buyTax}/${sec.sellTax}%</strong></span>`
       : '';
     const mcapValCls = isRugged ? 'text-danger' : (liveX >= 1.3 ? 'text-success' : '');
@@ -3606,8 +3703,8 @@ function renderInspector() {
   const rangeNotes = s.rangeNotes || [];
   const sec = s.security;
   const risks = s.risks || [];
-  const securityLinks = activeChain === 'bsc'
-    ? `<a class="btn sm" href="https://gopluslabs.io/token-security/56/${s.mint}" target="_blank" rel="noreferrer">GoPlus</a>
+  const securityLinks = isEvm(activeChain)
+    ? `<a class="btn sm" href="https://gopluslabs.io/token-security/${meta.evmChainId || 56}/${s.mint}" target="_blank" rel="noreferrer">GoPlus</a>
        <a class="btn sm" href="https://honeypot.is/?address=${s.mint}" target="_blank" rel="noreferrer">Honeypot</a>`
     : `<a class="btn sm" href="https://rugcheck.xyz/tokens/${s.mint}" target="_blank" rel="noreferrer">RugCheck</a>`;
 
@@ -3646,7 +3743,7 @@ function renderInspector() {
         <span>CVD: <strong style="color:var(--fg)">${s.cvd_pct}%</strong></span>
         <span>Top-10: <strong style="color:var(--fg)">${s.top10_pct >= 0 ? s.top10_pct + '%' : '—'}</strong></span>
         <span>Холдеры: <strong style="color:var(--fg)">${s.total_holders || '—'}</strong></span>
-        ${activeChain === 'bsc' && sec
+        ${isEvm(activeChain) && sec
           ? `<span>Tax: <strong style="color:var(--fg)">${sec.buyTax ?? 0}/${sec.sellTax ?? 0}%</strong></span>
              <span>Контракт: <strong style="color:var(--fg)">${sec.openSource ? 'Verified' : 'Unverified'} • ${sec.ownerRenounced ? 'Renounced' : 'Owner'}</strong></span>`
           : `<span>Инсайдеры: <strong style="color:var(--fg)">${s.insiders_count}</strong></span>`
@@ -3922,8 +4019,9 @@ function renderPaperTrader() {
   }
 
   const tokenCell = (t) => {
-    const chainMeta = CHAIN_CFG[t.chain === 'bsc' ? 'bsc' : 'solana'] || CHAIN_CFG.solana;
-    const badge = t.chain === 'bsc' ? '🟡' : '🟣';
+    const tc = normChain(t.chain);
+    const chainMeta = CHAIN_CFG[tc] || CHAIN_CFG.solana;
+    const badge = tc === 'bsc' ? '🟡' : tc === 'eth' ? '⟠' : '🟣';
     const gmgnUrl = `https://gmgn.ai/${chainMeta.gmgn}/token/${encodeURIComponent(t.mint || '')}`;
     const dexUrl = `https://dexscreener.com/${chainMeta.dex}/${encodeURIComponent(t.mint || '')}`;
     return `
@@ -4008,9 +4106,11 @@ function renderSetupAnalytics() {
   const cnt = sa.counts || {};
   const prm = sa.params || {};
   if (metaEl) {
+    const ethPartClean = cnt.ethCleanPath ? `, ETH ${cnt.ethCleanPath}` : (cnt.ethTotal ? `, ETH 0` : '');
+    const ethPartFull = cnt.ethTotal ? `, ETH ${cnt.ethTotal}` : '';
     const modeLbl = mode === 'pathExact'
-      ? `Чистый минутный путь ≤${prm.pathLagMaxMin || 20}м (SOL ${cnt.solCleanPath || 0}, BNB ${cnt.bscCleanPath || 0})`
-      : `Полная выборка (SOL ${cnt.solTotal || 0}, BNB ${cnt.bscTotal || 0} • из них ${cnt.solCleanPath || 0}+${cnt.bscCleanPath || 0} с минутным путём)`;
+      ? `Чистый минутный путь ≤${prm.pathLagMaxMin || 20}м (SOL ${cnt.solCleanPath || 0}, BNB ${cnt.bscCleanPath || 0}${ethPartClean})`
+      : `Полная выборка (SOL ${cnt.solTotal || 0}, BNB ${cnt.bscTotal || 0}${ethPartFull} • из них ${cnt.solCleanPath || 0}+${cnt.bscCleanPath || 0}${cnt.ethCleanPath ? `+${cnt.ethCleanPath}` : ''} с минутным путём)`;
     metaEl.textContent = `${modeLbl} • Обновлено ${ago(sa.updatedAt)}`;
   }
 
@@ -4028,7 +4128,7 @@ function renderSetupAnalytics() {
   };
   const badgeClass = (b) => {
     if (b === 'EDGE') return 'edge';
-    if (b === 'TEST' || b === 'CORE' || b === 'SMALL N') return 'warn';
+    if (b === 'TEST' || b === 'CORE' || b === 'SMALL N' || b === 'OBS') return 'warn';
     if (b === 'OFF' || b === 'FILTERED') return 'off';
     return '';
   };
@@ -4116,7 +4216,7 @@ function renderSetupAnalytics() {
     if (!isOpen) return mainRow;
 
     const tradesHtml = m.trades.map((t) => {
-      const chainMeta = CHAIN_CFG[t.chain === 'bsc' ? 'bsc' : 'solana'] || CHAIN_CFG.solana;
+      const chainMeta = CHAIN_CFG[normChain(t.chain)] || CHAIN_CFG.solana;
       const gmgnUrl = `https://gmgn.ai/${chainMeta.gmgn}/token/${encodeURIComponent(t.mint || '')}`;
       const dexUrl = `https://dexscreener.com/${chainMeta.dex}/${encodeURIComponent(t.mint || '')}`;
       return `<div class="sa-trade-item">
@@ -4475,10 +4575,12 @@ function renderCurve() {
   const callsEl = document.getElementById('curve-calls');
   const liveEl = document.getElementById('curve-live');
   if (!feedEl || !callsEl) return;
-  if (!cv) {
+  if (!cv || activeChain === 'eth') {
     if (cnt) cnt.textContent = '0';
     feedEl.textContent = '';
-    statsEl.innerHTML = '<div class="empty">Данные появятся после следующей публикации с ПК-раннера (поток pump.fun работает только на ПК).</div>';
+    statsEl.innerHTML = activeChain === 'eth'
+      ? '<div class="empty">Ethereum работает в облегчённом режиме наблюдения (мид-капы 3ч+ / $100K–$850K без трекера кривых). Смотри вкладки <b>Радар</b>, <b>Журнал</b> и <b>Сравнение сетапов</b>.</div>'
+      : '<div class="empty">Данные появятся после следующей публикации с ПК-раннера (поток pump.fun работает только на ПК).</div>';
     paramsEl.innerHTML = '';
     callsEl.innerHTML = '';
     liveEl.innerHTML = '';
@@ -5073,6 +5175,9 @@ async function syncRemoteSnapshot(silent = true, force = false) {
     if (snap.chains) {
       hydrateChainSlice(BSTORE.chains.solana, snap.chains.solana, snapAt, 'solana');
       hydrateChainSlice(BSTORE.chains.bsc, snap.chains.bsc, snapAt, 'bsc');
+      if (snap.chains.eth && BSTORE.chains.eth) {
+        hydrateChainSlice(BSTORE.chains.eth, snap.chains.eth, snapAt, 'eth');
+      }
     } else {
       hydrateChainSlice(BSTORE.chains.solana, snap, snapAt, 'solana');
     }
