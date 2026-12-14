@@ -3,6 +3,7 @@
 const { db, addLog } = require('./db');
 const { PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
 const { getDexTokensBatch } = require('./providers');
+const { sendPaperOpenAlert, sendPaperEventAlert } = require('./telegram');
 
 const START_BANKROLL_USD = Number(process.env.PAPER_BANKROLL_USD || 1000);
 const BET_USD = Number(process.env.PAPER_BET_USD || 20);
@@ -187,7 +188,7 @@ function getAvailableCashUsd() {
  * Called immediately inside scanner.evaluateCandidate() at discovery time when status === 'ACTIVE'.
  * Executes a simulated $20 market buy with +2% slippage + 1% fee + $0.25 gas.
  */
-function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
+function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) {
   if (!forceEnable && !isPaperEnabled()) return null;
   const setup = classifyPaperSetup(cand);
   if (!setup) return null;
@@ -317,7 +318,33 @@ function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
     );
   } catch {}
 
-  return { id, chain: c, mint, symbol, setup, entryMcap, fillMcap, betUsd: BET_USD, entryFee };
+  const opened = {
+    id,
+    chain: c,
+    mint,
+    symbol,
+    setup,
+    setupLabel: setup.label,
+    slPct: setup.slPct,
+    score: Math.round(Number(cand.score || 0)),
+    entryMcap,
+    fillMcap,
+    betUsd: BET_USD,
+    entryFee,
+    liquidity: Number(cand.liquidity || 0),
+    vol1h: Number(cand.vol1h ?? cand.volume_1h ?? 0),
+    vol5m: Number(cand.vol5m ?? cand.volume_5m ?? 0),
+    ch1h: Number(cand.ch1h ?? cand.price_change_1h ?? 0),
+    cvdPct: Number(cand.cvdPct ?? cand.cvd_pct ?? 50),
+    drawdownPct: Math.abs(Number(cand.drawdownPct ?? cand.drawdown_pct ?? 0)),
+    ageHours: Number(cand.ageHours ?? cand.age_hours ?? 0),
+    smartHoldingCount: Number(cand.smartHoldingCount || 0)
+  };
+  if (notify) {
+    sendPaperOpenAlert(opened).catch(() => {});
+  }
+
+  return opened;
 }
 
 function executeSellLeg(trade, shareToSell, execMcap, legType, now) {
@@ -349,10 +376,11 @@ function executeSellLeg(trade, shareToSell, execMcap, legType, now) {
  * Evaluates a single open trade against a live market snapshot { mcap, liquidity }.
  * Pure DB update helper (also directly unit-testable with synthetic prices).
  */
-function processTradeTick(row, liveMcap, liveLiq = null, now = Date.now()) {
+function processTradeTick(row, liveMcap, liveLiq = null, now = Date.now(), { notify = true } = {}) {
   const trade = { ...row };
   try { trade.events = JSON.parse(row.events_json || '[]'); } catch { trade.events = []; }
   if (!Array.isArray(trade.events)) trade.events = [];
+  const prevEventCount = trade.events.length;
 
   const fillMcap = Number(trade.fill_mcap || trade.entry_mcap || 1);
   const ageH = (now - Number(trade.opened_at || now)) / 3600000;
@@ -450,6 +478,14 @@ function processTradeTick(row, liveMcap, liveLiq = null, now = Date.now()) {
 
   for (const msg of logs) {
     try { addLog('paper', `[PAPER] ${msg}`); } catch {}
+  }
+
+  if (notify && trade.events.length > prevEventCount) {
+    const newEvents = trade.events.slice(prevEventCount);
+    const cash = trade.status === 'CLOSED' ? getAvailableCashUsd() : null;
+    for (const ev of newEvents) {
+      sendPaperEventAlert(trade, ev, cash).catch(() => {});
+    }
   }
 
   return trade;

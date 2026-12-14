@@ -13,6 +13,12 @@ const TG_STREAMS = String(process.env.TG_STREAMS || 'Восходящий тре
 function isTgStream(label) {
   return TG_STREAMS.includes('all') || TG_STREAMS.includes(canonStreamLabel(String(label || '').trim()).toLowerCase());
 }
+// TG_MODE: 'paper' (default — instant Paper Trader open/TP/SL alerts only), 'legacy' (old scanner/journal alerts), or 'both'
+function getTgMode() {
+  const raw = String(process.env.TG_MODE || 'paper').trim().toLowerCase();
+  if (raw === 'legacy' || raw === 'both' || raw === 'paper') return raw;
+  return 'paper';
+}
 
 function getTgConfig() {
   const rawToken = String(process.env.TG_BOT_TOKEN || '').trim().replace(/^['"]|['"]$/g, '');
@@ -457,6 +463,20 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
     await sleep(300);
   }
 
+  // In default 'paper' mode, Telegram notifications come directly from Paper Trader (BUY / TP / SL)
+  // at the exact trade entry price — no delayed/mismatched scanner or journal alerts.
+  if (getTgMode() === 'paper') {
+    return {
+      skipped: true,
+      reason: 'paper_mode',
+      pingOk: pingResult ? pingResult.ok : null,
+      pingReason: pingResult && !pingResult.ok ? pingResult.reason : null,
+      sentSignals: 0,
+      sentMilestones: 0,
+      errors: 0
+    };
+  }
+
   const totalPrevAlerts = db.prepare('SELECT COUNT(*) AS c FROM tg_alerts').get().c;
   const isFirstEverRun = totalPrevAlerts === 0;
 
@@ -745,11 +765,173 @@ async function dispatchTelegramAlerts({ sendPing = false } = {}) {
   };
 }
 
+function formatPaperOpenMessage(trade) {
+  const c = normalizeChain(trade.chain);
+  const chainBadge = c === 'bsc' ? '🟡 BNB' : '🟣 SOL';
+  const symbol = escapeHtml(trade.symbol || 'TOKEN');
+  const setupLabel = escapeHtml(trade.setupLabel || trade.setup?.label || 'Paper Setup');
+  const score = Math.round(Number(trade.score || 0));
+  const slPct = Math.round(Number(trade.slPct ?? trade.setup?.slPct ?? 0.40) * 100);
+  const betUsd = Number(trade.betUsd || 20);
+  const entryMcap = Number(trade.entryMcap || 0);
+  const fillMcap = Number(trade.fillMcap || entryMcap);
+  const liq = Number(trade.liquidity || 0);
+  const vol1h = Number(trade.vol1h || 0);
+  const vol5m = Number(trade.vol5m || 0);
+  const ch1h = Number(trade.ch1h || 0);
+  const cvd = Number(trade.cvdPct || 50);
+  const dd = Math.abs(Number(trade.drawdownPct || 0));
+  const ageH = Number(trade.ageHours || 0);
+  const smartCnt = Number(trade.smartHoldingCount || 0);
+
+  const vol5mPart = vol5m > 0 ? ` (5м: <b>${fmtUsd(vol5m)}</b>)` : '';
+  const agePart = ageH > 0 ? ` | Возраст: <b>${fmtAgeMin(ageH * 60)}</b>` : '';
+  const smartLine = smartCnt > 0 ? `🧠 Смарты держат: <b>${smartCnt}</b>` : null;
+
+  const lines = [
+    `📝 <b>НОВАЯ СДЕЛКА #${trade.id}</b> • ${chainBadge}`,
+    `<b>$${symbol}</b> — <b>${setupLabel}</b> (Score <b>${score}/100</b>)`,
+    ``,
+    `💰 Вход: <b>${fmtUsd(entryMcap)}</b> (fill <b>${fmtUsd(fillMcap)}</b>) • Ставка: <b>$${betUsd}</b>`,
+    `💧 Liq: <b>${fmtUsd(liq)}</b> | Vol 1h: <b>${fmtUsd(vol1h)}</b>${vol5mPart}`,
+    `📊 CVD: <b>${cvd.toFixed(0)}%</b> | Откат: <b>-${dd.toFixed(0)}%</b>${agePart} | 1ч: <b>${fmtPct(ch1h)}</b>`,
+    smartLine,
+    `🎯 План: SL <b>-${slPct}%</b> | TP1 <b>2x (50%)</b> → TP2 <b>4x (40%)</b> → TP3 <b>10x (10%)</b>`,
+    ``,
+    `CA: <code>${escapeHtml(trade.mint)}</code>`
+  ].filter((l) => l !== null);
+
+  const links = buildTokenLinks(trade.mint, c);
+  const keyboard = {
+    inline_keyboard: [
+      [
+        { text: '⚡ Открыть в GMGN', url: links.gmgn },
+        { text: '📈 DexScreener', url: links.dex }
+      ],
+      [
+        { text: '📝 Открыть Бумажный трейд', url: links.radar }
+      ]
+    ]
+  };
+  return { text: lines.join('\n'), keyboard };
+}
+
+function formatPaperEventMessage(trade, ev, cashUsd = null) {
+  const c = normalizeChain(trade.chain);
+  const chainBadge = c === 'bsc' ? '🟡 BNB' : '🟣 SOL';
+  const symbol = escapeHtml(trade.symbol || 'TOKEN');
+  const entryMcap = Number(trade.entry_mcap || 0);
+  const fillMcap = Number(trade.fill_mcap || entryMcap || 1);
+  const curMcap = Number(trade.cur_mcap || ev?.mcap || 0);
+  const peakMcap = Number(trade.peak_mcap || curMcap);
+  const betUsd = Number(trade.bet_usd || 20);
+  const netCost = Number(trade.net_cost_usd || betUsd);
+  const remShare = Number(trade.remaining_share || 0);
+  const realized = Number(trade.realized_usd || 0);
+  const isClosed = trade.status === 'CLOSED' || remShare <= 0.0001;
+  const markVal = !isClosed && remShare > 0 ? netCost * remShare * (curMcap / fillMcap) : 0;
+  const totalVal = realized + markVal;
+  const pnlUsd = totalVal - betUsd;
+  const pnlPct = betUsd > 0 ? (pnlUsd / betUsd) * 100 : 0;
+  const pnlStr = `${pnlUsd >= 0 ? '+' : ''}$${pnlUsd.toFixed(2)} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%)`;
+  const xCur = fillMcap > 0 ? (curMcap / fillMcap) : 0;
+  const evType = String(ev?.type || trade.exit_reason || 'EVENT');
+
+  let header = '';
+  if (evType.startsWith('TP3')) header = `🚀🚀🚀 <b>TP3 10x HIT!</b> • #${trade.id} • ${chainBadge}`;
+  else if (evType.startsWith('TP2')) header = `🚀 <b>TP2 4x HIT!</b> • #${trade.id} • ${chainBadge}`;
+  else if (evType.startsWith('TP1')) header = `✅ <b>TP1 2x HIT!</b> • #${trade.id} • ${chainBadge}`;
+  else if (evType === 'SL') header = `🛑 <b>СТОП (${escapeHtml(trade.exit_reason || 'SL')})</b> • #${trade.id} • ${chainBadge}`;
+  else if (evType === 'RUG') header = `💀 <b>RUG (нет ликвы)</b> • #${trade.id} • ${chainBadge}`;
+  else header = `⏱ <b>ЗАКРЫТА (${escapeHtml(trade.exit_reason || evType)})</b> • #${trade.id} • ${chainBadge}`;
+
+  const lines = [
+    header,
+    `<b>$${symbol}</b> — ${escapeHtml(trade.setup_label || '')}`,
+    ``
+  ];
+
+  if (!isClosed) {
+    const soldPct = Math.round(Number(ev?.share || 0) * 100);
+    const remPct = Math.round(remShare * 100);
+    lines.push(`Продано <b>${soldPct}%</b> → <b>+$${Number(ev?.usd || 0).toFixed(2)}</b> (осталось <b>${remPct}%</b>)`);
+    lines.push(`Вход: <b>${fmtUsd(entryMcap)}</b> → Сейчас: <b>${fmtUsd(curMcap)}</b> (<b>${xCur.toFixed(2)}x</b>)`);
+    lines.push(`Зафиксировано: <b>$${realized.toFixed(2)}</b> | В позиции: <b>~$${markVal.toFixed(2)}</b>`);
+    lines.push(`💼 PnL по сделке: <b>${pnlStr}</b>`);
+  } else {
+    lines.push(`Вход: <b>${fmtUsd(entryMcap)}</b> → Выход: <b>${fmtUsd(curMcap)}</b> (пик: <b>${fmtUsd(peakMcap)}</b>)`);
+    lines.push(`Возврат: <b>$${realized.toFixed(2)}</b> из <b>$${betUsd}</b> → <b>${pnlStr}</b>`);
+    if (cashUsd !== null && Number.isFinite(Number(cashUsd))) {
+      lines.push(`💼 Свободный банк: <b>$${Number(cashUsd).toFixed(2)}</b>`);
+    }
+  }
+
+  lines.push(``);
+  lines.push(`CA: <code>${escapeHtml(trade.mint)}</code>`);
+
+  const links = buildTokenLinks(trade.mint, c);
+  const keyboard = {
+    inline_keyboard: [
+      [
+        { text: '⚡ GMGN', url: links.gmgn },
+        { text: '📈 DexScreener', url: links.dex }
+      ]
+    ]
+  };
+  return { text: lines.join('\n'), keyboard };
+}
+
+async function sendPaperOpenAlert(trade) {
+  const mode = getTgMode();
+  if (mode !== 'paper' && mode !== 'both') return { skipped: true, reason: 'mode' };
+  const cfg = getTgConfig();
+  if (!cfg.enabled) return { skipped: true, reason: 'not_configured' };
+
+  const key = `paper:${trade.id}:open`;
+  if (getAlertRecord(key)) return { skipped: true, reason: 'already_sent' };
+
+  const { text, keyboard } = formatPaperOpenMessage(trade);
+  const res = await sendTelegramMessage(text, keyboard);
+  if (res.ok) {
+    markAlertSent(key, Date.now());
+    try { addLog('telegram', `[PAPER TG] Открыта сделка #${trade.id} $${trade.symbol} @ ${fmtUsd(trade.entryMcap)}`, 'info'); } catch {}
+  } else {
+    console.error(`[tg] Failed to send paper open #$${trade.symbol}:`, res.reason);
+  }
+  return res;
+}
+
+async function sendPaperEventAlert(trade, ev, cashUsd = null) {
+  const mode = getTgMode();
+  if (mode !== 'paper' && mode !== 'both') return { skipped: true, reason: 'mode' };
+  const cfg = getTgConfig();
+  if (!cfg.enabled) return { skipped: true, reason: 'not_configured' };
+
+  const evType = String(ev?.type || trade.exit_reason || 'event');
+  const key = `paper:${trade.id}:${evType}`;
+  if (getAlertRecord(key)) return { skipped: true, reason: 'already_sent' };
+
+  const { text, keyboard } = formatPaperEventMessage(trade, ev, cashUsd);
+  const res = await sendTelegramMessage(text, keyboard);
+  if (res.ok) {
+    markAlertSent(key, Date.now());
+    try { addLog('telegram', `[PAPER TG] #${trade.id} $${trade.symbol}: ${evType}`, 'info'); } catch {}
+  } else {
+    console.error(`[tg] Failed to send paper event #${trade.id} ${evType}:`, res.reason);
+  }
+  return res;
+}
+
 module.exports = {
   getTgConfig,
+  getTgMode,
   sendTelegramMessage,
   sendTestPing,
   dispatchTelegramAlerts,
+  formatPaperOpenMessage,
+  formatPaperEventMessage,
+  sendPaperOpenAlert,
+  sendPaperEventAlert,
   exportTgAlertKeys,
   hydrateTgAlertKeys
 };
