@@ -221,8 +221,8 @@ async function updateJournalOutcomes(chainFilter = null) {
       const entry = Number(row.entry_mcap || 1);
       const liveLiqVal = pair ? Number(pair.liquidity?.usd || 0) : null;
       const rawMc = Number(pair?.marketCap || pair?.fdv || 0);
-      // Liq ≈ $0 or MCap/Liq > 500 → dust-trade phantom price (e.g. $258M MCap on $0.01 liquidity)
-      const isDrainedPool = pair && (liveLiqVal < 500 || (rawMc > 0 && rawMc / Math.max(liveLiqVal, 1) > 500));
+      // Liq ≈ $0, MCap/Liq > 500, or suspect one-sided pool → dust-trade phantom price
+      const isDrainedPool = pair && (pair._suspectPrice || liveLiqVal < 500 || (rawMc > 0 && rawMc / Math.max(liveLiqVal, 1) > 500));
       const rawCurMcap = Number(pair?.marketCap || pair?.fdv || row.current_mcap || entry);
       // Drained pools (Liq < $500) can display phantom dust-trade MCaps ($100M+); never trust them
       const curMcap = (isDrainedPool && rawCurMcap > entry * 1.5) ? 0 : rawCurMcap;

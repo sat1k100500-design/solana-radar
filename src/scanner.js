@@ -994,7 +994,8 @@ async function checkSingleToken(rawInput, preferredChain = 'solana') {
       if (res.ok) {
         const data = await res.json();
         const pairs = Array.isArray(data?.pairs) ? data.pairs : (data?.pair ? [data.pair] : []);
-        pair = pairs.find((p) => p?.chainId === c && p?.baseToken?.address) || null;
+        const rawPair = pairs.find((p) => p?.chainId === c && p?.baseToken?.address) || null;
+        pair = rawPair ? require('./providers').sanitizeDexPair(rawPair) : null;
       }
     } catch {}
   }

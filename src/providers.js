@@ -104,6 +104,76 @@ async function getDexCandidateMints(chain = 'solana') {
   });
 }
 
+function isConstantProductAmm(pair) {
+  const dex = String(pair?.dexId || '').toLowerCase();
+  const labels = (pair?.labels || []).map((l) => String(l).toLowerCase());
+  const isConcentrated = labels.some((l) =>
+    l.includes('clmm') || l.includes('dlmm') || l.includes('v3') || l.includes('v4') ||
+    l.includes('whirlpool') || l.includes('stable') || l.includes('infinity')
+  );
+  if (isConcentrated) return false;
+  if (dex === 'pumpswap') return true;
+  if (dex === 'raydium') return true; // AMM v4 / CPMM
+  if ((dex === 'pancakeswap' || dex === 'uniswap') && labels.includes('v2')) return true;
+  return false;
+}
+
+/**
+ * Guard against DexScreener dust-trade rounding glitches (e.g. a 2-lamport buy for 1 raw token unit on a dead
+ * PumpSwap pool reporting priceNative=0.002 SOL → $114M MCap and $96M fake liquidity.usd while liquidity.quote is ~$200)
+ * and fake single-sided concentrated pools.
+ */
+function sanitizeDexPair(pair) {
+  if (!pair || typeof pair !== 'object') return pair;
+  const pNat = Number(pair.priceNative || 0);
+  const pUsd = Number(pair.priceUsd || 0);
+  const bL = Number(pair.liquidity?.base || 0);
+  const qL = Number(pair.liquidity?.quote || 0);
+  if (!(pNat > 0 && pUsd > 0 && bL > 0 && qL > 0)) return pair;
+
+  const qPriceUsd = pUsd / pNat;
+  const quoteSideUsd = qL * qPriceUsd;
+  const ammPriceNative = qL / bL;
+  const ratio = pNat / ammPriceNative; // === (bL * pUsd) / (qL * qPriceUsd)
+
+  if (isConstantProductAmm(pair) && (ratio > 3 || ratio < 0.33)) {
+    const scale = ammPriceNative / pNat;
+    const trueLiqUsd = Number((quoteSideUsd * 2).toFixed(2));
+    return {
+      ...pair,
+      priceNative: String(ammPriceNative),
+      priceUsd: String(ammPriceNative * qPriceUsd),
+      marketCap: Number(pair.marketCap) > 0 ? Number(pair.marketCap) * scale : pair.marketCap,
+      fdv: Number(pair.fdv) > 0 ? Number(pair.fdv) * scale : pair.fdv,
+      liquidity: { ...pair.liquidity, usd: trueLiqUsd },
+      _priceCorrected: true
+    };
+  }
+
+  // Non-constant-product DEX (CLMM / DLMM / V3): cap fake base-side liquidity inflation when >96% one-sided
+  if (ratio > 25 && quoteSideUsd < 10_000) {
+    return {
+      ...pair,
+      liquidity: { ...pair.liquidity, usd: Number((quoteSideUsd * 2).toFixed(2)) },
+      _suspectPrice: true
+    };
+  }
+
+  return pair;
+}
+
+function effectivePairLiqUsd(pair) {
+  const liqUsd = Number(pair?.liquidity?.usd || 0);
+  const pNat = Number(pair?.priceNative || 0);
+  const pUsd = Number(pair?.priceUsd || 0);
+  const qL = Number(pair?.liquidity?.quote || 0);
+  if (pNat > 0 && pUsd > 0 && qL > 0) {
+    const quoteSideUsd = qL * (pUsd / pNat);
+    return Math.min(liqUsd, quoteSideUsd * 2.5);
+  }
+  return liqUsd;
+}
+
 async function getDexTokensBatch(mints, chain = 'solana') {
   const c = normalizeChain(chain);
   const unique = [...new Set(
@@ -134,12 +204,17 @@ async function getDexTokensBatch(mints, chain = 'solana') {
     }
 
     const best = new Map();
-    for (const pair of pairs) {
-      if (pair?.chainId !== c || !pair?.baseToken?.address) continue;
+    for (const rawPair of pairs) {
+      if (rawPair?.chainId !== c || !rawPair?.baseToken?.address) continue;
+      const pair = sanitizeDexPair(rawPair);
       const mint = normalizeAddress(pair.baseToken.address, c);
-      const liq = Number(pair?.liquidity?.usd || 0);
+      const liq = effectivePairLiqUsd(pair);
       const prev = best.get(mint);
-      if (!prev || liq > Number(prev?.liquidity?.usd || 0)) best.set(mint, pair);
+      const prevLiq = prev ? effectivePairLiqUsd(prev) : -1;
+      const preferNew = !prev
+        || (prev._suspectPrice && !pair._suspectPrice)
+        || (Boolean(prev._suspectPrice) === Boolean(pair._suspectPrice) && liq > prevLiq);
+      if (preferNew) best.set(mint, pair);
     }
     const at = Date.now();
     for (const m of chunk) {
@@ -647,6 +722,8 @@ module.exports = {
   getDexHealth,
   getDexCandidateMints,
   getDexTokensBatch,
+  sanitizeDexPair,
+  effectivePairLiqUsd,
   getGeckoPools,
   getGeckoSolanaPools,
   getGeckoOhlcv,

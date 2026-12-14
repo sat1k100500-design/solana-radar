@@ -518,6 +518,7 @@ async function pollCurve() {
         if (ageMin > 12 && !r.signal_at && !reviving(r)) markDead.run(r.mint);
         continue;
       }
+      if (pair._suspectPrice) continue;
       stats.polled++;
       const mcap = Number(pair.marketCap || pair.fdv || 0);
       const priceUsd = Number(pair.priceUsd || 0);
@@ -538,6 +539,11 @@ async function pollCurve() {
         vol1h: Number(pair.volume?.h1 || 0),
         chg5m: Number(pair.priceChange?.m5 || 0)
       };
+      // Extra guard: if a called token jumps >5x to >$500K on 0 volume / <=2 dust txns, ignore phantom tick
+      const prevMcap = Number(r.post_cur_mcap || r.mcap || 0);
+      if (r.signal_at && mcap > 500_000 && t.vol5m < 50 && (t.buys5m + t.sells5m) <= 2 && prevMcap > 0 && mcap > prevMcap * 5) {
+        continue;
+      }
       for (const [col, minAge] of [['e5_json', 5], ['e15_json', 14]]) {
         if (!r[col] && ageMin >= minAge && ageMin < minAge + 10) {
           const snap = JSON.stringify({ age: Number(ageMin.toFixed(1)), mcap: Math.round(mcap), prog: t.progress, b5: t.buys5m, s5: t.sells5m,
@@ -684,6 +690,7 @@ async function pollMigrations() {
         else db.prepare('UPDATE curve_migrations SET last_checked = ? WHERE mint = ?').run(now, r.mint);
         continue;
       }
+      if (pair._suspectPrice) continue;
       polled++;
       const mcap = Number(pair.marketCap || pair.fdv || 0);
       const solUsd = batchSolUsd;
@@ -966,10 +973,49 @@ function getFunderStats(now = Date.now()) {
   };
 }
 
+/**
+ * Remove bogus 0-volume dust-rounding spikes (e.g. $114M MCap from a 2-lamport PumpSwap dust swap)
+ * from curve_call_path and recompute curve_tokens post_peak_mcap / post_cur_mcap / mcap from clean history.
+ */
+function healBogusCurveSpikes() {
+  const affected = db.prepare(`
+    SELECT DISTINCT p.mint
+    FROM curve_call_path p
+    WHERE p.mcap > 500000 AND COALESCE(p.vol5m, 0) < 50 AND (COALESCE(p.buys5m, 0) + COALESCE(p.sells5m, 0)) <= 2
+  `).all().map((r) => r.mint);
+  if (!affected.length) return 0;
+
+  db.prepare(`
+    DELETE FROM curve_call_path
+    WHERE mcap > 500000 AND COALESCE(vol5m, 0) < 50 AND (COALESCE(buys5m, 0) + COALESCE(sells5m, 0)) <= 2
+  `).run();
+
+  const upd = db.prepare(`
+    UPDATE curve_tokens
+    SET post_peak_mcap = ?, post_cur_mcap = ?, mcap = CASE WHEN mcap > 500000 THEN ? ELSE mcap END
+    WHERE mint = ?
+  `);
+  let healed = 0;
+  for (const mint of affected) {
+    const row = db.prepare('SELECT symbol, signal_mcap, post_peak_mcap, post_cur_mcap FROM curve_tokens WHERE mint = ?').get(mint);
+    if (!row) continue;
+    const agg = db.prepare('SELECT MAX(mcap) AS pk FROM curve_call_path WHERE mint = ?').get(mint);
+    const last = db.prepare('SELECT mcap FROM curve_call_path WHERE mint = ? ORDER BY ts DESC LIMIT 1').get(mint);
+    const sig = Number(row.signal_mcap || 0);
+    const cleanPeak = Math.max(sig, Number(agg?.pk || 0));
+    const cleanCur = Number(last?.mcap || sig);
+    upd.run(cleanPeak, cleanCur, cleanCur, mint);
+    healed++;
+    addLog('curve', `Очищен баг капы $${row.symbol}: пик $${(Number(row.post_peak_mcap || 0) / 1e6).toFixed(2)}M → $${(cleanPeak / 1e3).toFixed(1)}K`, 'info');
+  }
+  return healed;
+}
+
 let chainFeed = null;
 function startCurveWatch() {
   if (pollTimer) return;
   stopped = false;
+  try { healBogusCurveSpikes(); } catch {}
   connectWs();
   instaWatch.startInstaWatch();
   if (process.env.CURVE_CHAIN_FEED !== '0') {
@@ -999,4 +1045,4 @@ function stopCurveWatch() {
   chainFeed = null;
 }
 
-module.exports = { startCurveWatch, stopCurveWatch, pollCurve, pollMigrations, flushFeedCounters, recordMigration, getCurveSnapshot, curveProgressFromMcapSol, CURVE_PARAMS: P };
+module.exports = { startCurveWatch, stopCurveWatch, pollCurve, pollMigrations, flushFeedCounters, recordMigration, getCurveSnapshot, curveProgressFromMcapSol, healBogusCurveSpikes, CURVE_PARAMS: P };

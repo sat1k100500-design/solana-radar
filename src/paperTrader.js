@@ -545,7 +545,7 @@ async function updatePaperPositions() {
       for (const r of rows) {
         const mint = normalizeAddress(r.mint, c);
         const pair = dexMap.get(mint);
-        if (!pair) continue;
+        if (!pair || pair._suspectPrice) continue;
         const liveMcap = Number(pair.marketCap || pair.fdv || 0);
         const liveLiq = Number(pair.liquidity?.usd ?? NaN);
         const res = processTradeTick(r, liveMcap, Number.isFinite(liveLiq) ? liveLiq : null, now);

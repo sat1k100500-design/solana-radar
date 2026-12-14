@@ -157,9 +157,13 @@ async function resolveQuoteUsd(quote) {
   try {
     const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${q}`, { signal: AbortSignal.timeout(8000) });
     if (res.ok) {
+      const { sanitizeDexPair, effectivePairLiqUsd } = require('./providers');
       const j = await res.json();
-      const bscPairs = (j?.pairs || []).filter((p) => p?.chainId === 'bsc' && Number(p?.priceUsd) > 0);
-      bscPairs.sort((a, b) => Number(b?.liquidity?.usd || 0) - Number(a?.liquidity?.usd || 0));
+      const bscPairs = (j?.pairs || [])
+        .filter((p) => p?.chainId === 'bsc' && Number(p?.priceUsd) > 0)
+        .map((p) => sanitizeDexPair(p))
+        .filter((p) => !p._suspectPrice);
+      bscPairs.sort((a, b) => effectivePairLiqUsd(b) - effectivePairLiqUsd(a));
       const price = Number(bscPairs[0]?.priceUsd || 0);
       if (price > 0) {
         quoteUsdCache.set(q, { v: price, at: Date.now() });
