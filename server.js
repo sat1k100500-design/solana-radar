@@ -16,6 +16,7 @@ const {
 const { updateJournalOutcomes, getJournalSummary, toggleFavorite } = require('./src/journal');
 const { embedSnapshotIntoHtml } = require('./src/snapshot');
 const { getPaperSnapshot } = require('./src/paperTrader');
+const { getSetupAnalytics } = require('./src/setupAnalytics');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -81,6 +82,8 @@ const server = http.createServer(async (req, res) => {
       const logs = getLogs(50);
       let paper = null;
       try { paper = getPaperSnapshot({ forceInclude: true }); } catch {}
+      let setupAnalytics = null;
+      try { setupAnalytics = getSetupAnalytics(); } catch {}
 
       return sendJson(res, 200, {
         chain,
@@ -89,6 +92,7 @@ const server = http.createServer(async (req, res) => {
         walletJobRunning: Boolean(walletJobRunningByChain[chain]),
         journal,
         paper,
+        setupAnalytics,
         settings,
         logs,
         serverTime: Date.now()

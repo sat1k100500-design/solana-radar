@@ -1035,6 +1035,128 @@
     .check-bar { padding: 8px; border-radius: 20px; }
     .check-bar .btn { width: 100%; }
   }
+  /* Setup Analytics (live WR / R:R / PF / EV / Age Buckets) */
+  .sa-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin: 4px 0 12px;
+  }
+  .sa-kpi {
+    background: var(--seg-bg);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .sa-kpi.edge {
+    border-color: rgba(50, 215, 75, 0.42);
+    background: var(--success-soft);
+  }
+  .sa-kpi.danger {
+    border-color: rgba(255, 69, 58, 0.32);
+  }
+  .sa-kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .sa-kpi-ev {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+  .sa-kpi-sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    line-height: 1.4;
+  }
+  .sa-badge {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .sa-badge.edge { color: var(--success); border-color: rgba(50, 215, 75, 0.4); background: var(--success-soft); }
+  .sa-badge.warn { color: var(--warning); border-color: rgba(255, 214, 10, 0.35); background: var(--warning-soft); }
+  .sa-badge.off  { color: var(--danger);  border-color: rgba(255, 69, 58, 0.35); background: var(--danger-soft); }
+  .sa-age-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 6px 0 14px;
+  }
+  .sa-age-card {
+    background: var(--seg-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 9px 11px;
+  }
+  .sa-age-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11.5px;
+    margin-bottom: 5px;
+  }
+  .sa-bar-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    overflow: hidden;
+    margin-bottom: 5px;
+  }
+  .sa-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.3s ease;
+  }
+  .sa-row-click { cursor: pointer; transition: background 0.15s ease; }
+  .sa-row-click:hover { background: var(--seg-bg); }
+  .sa-drill-cell {
+    background: var(--secondary);
+    padding: 8px 10px !important;
+    white-space: normal !important;
+  }
+  .sa-trade-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .sa-trade-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: var(--card);
+    border: 1px solid var(--border-subtle);
+    font-size: 11px;
+  }
+  @media (max-width: 900px) {
+    .sa-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .sa-age-grid { grid-template-columns: 1fr; }
+    .sa-kpi-ev { font-size: 18px; }
+  }
 </style>
 </head>
 <body>
@@ -1371,6 +1493,40 @@
       </div>
     </div>
 
+    <div class="panel" id="setup-analytics-panel">
+      <div class="panel-header">
+        <div class="panel-title">📊 Аналитика сетапов (WR • R:R • PF • EV)</div>
+        <div class="filters" id="sa-mode-switch">
+          <button class="pill-btn active" data-samode="full" type="button">Полная выборка</button>
+          <button class="pill-btn" data-samode="pathExact" type="button">Чистый путь ≤20м</button>
+        </div>
+      </div>
+      <div class="mono text-muted" id="sa-meta" style="font-size:11px;margin:-4px 0 8px"></div>
+      <div id="sa-kpis"></div>
+      <div style="font-size:12px;font-weight:700;margin:8px 0 4px">Возраст токена SOL → EV и % рагов</div>
+      <div id="sa-age-grid"></div>
+      <div style="font-size:12px;font-weight:700;margin:8px 0 4px">Сравнение всех сетапов <span class="text-muted" style="font-weight:400;font-size:11px">(нажми на строку — сделки)</span></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Сетап</th>
+              <th>N</th>
+              <th>2x+</th>
+              <th>RUG</th>
+              <th>WR</th>
+              <th>R:R</th>
+              <th>PF</th>
+              <th>EV / $20</th>
+              <th>Итог PnL</th>
+            </tr>
+          </thead>
+          <tbody id="sa-tbody"></tbody>
+        </table>
+      </div>
+      <div class="text-muted" id="sa-footnote" style="font-size:11px;line-height:1.45;margin-top:8px"></div>
+    </div>
+
     <div class="panel">
       <div class="panel-header">
         <div class="panel-title">Какие факторы реально отработали (авто-история)</div>
@@ -1665,6 +1821,8 @@ let includeRejected = false;
 let walletFilter = 'all';
 let journalFilter = 'all';
 let expandedJournalBucket = null;
+let setupAnalyticsMode = 'full';
+let expandedSetupAnalyticsId = null;
 let selectedMint = null;
 let settingsLoaded = false;
 
@@ -1880,6 +2038,7 @@ const BSTORE = (() => {
     settings: { ...DEFAULT_CFG },
     logs: [],
     paper: null,
+    setupAnalytics: null,
     chains: { solana: emptyChainStore(), bsc: emptyChainStore() }
   };
   try {
@@ -1922,6 +2081,7 @@ const BSTORE = (() => {
       hydrateChainSlice(base.chains.solana, sn, sn.snapshotAt, 'solana');
     }
     if (sn.paper) base.paper = sn.paper;
+    if (sn.setupAnalytics) base.setupAnalytics = sn.setupAnalytics;
     if (sn.logs?.length && !base.logs.length) base.logs = sn.logs;
     if (sn.settings) base.settings = { ...DEFAULT_CFG, ...sn.settings };
   }
@@ -3008,6 +3168,7 @@ function buildBrowserState(chain = activeChain) {
     curve: cs.curve || null,
     walletHunt: cs.walletHunt || null,
     paper: BSTORE.paper || null,
+    setupAnalytics: BSTORE.setupAnalytics || null,
     settings: BSTORE.settings,
     logs: BSTORE.logs
   };
@@ -3809,8 +3970,188 @@ function renderPaperTrader() {
   }
 }
 
+function renderSetupAnalytics() {
+  const metaEl = document.getElementById('sa-meta');
+  const kpisEl = document.getElementById('sa-kpis');
+  const ageEl = document.getElementById('sa-age-grid');
+  const tbody = document.getElementById('sa-tbody');
+  const footEl = document.getElementById('sa-footnote');
+  const switchEl = document.getElementById('sa-mode-switch');
+  if (!kpisEl || !ageEl || !tbody) return;
+
+  if (switchEl && !switchEl.dataset.bound) {
+    switchEl.dataset.bound = '1';
+    switchEl.querySelectorAll('[data-samode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setupAnalyticsMode = btn.dataset.samode === 'pathExact' ? 'pathExact' : 'full';
+        renderSetupAnalytics();
+      });
+    });
+  }
+  if (switchEl) {
+    switchEl.querySelectorAll('[data-samode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.samode === setupAnalyticsMode);
+    });
+  }
+
+  const sa = STATE?.setupAnalytics;
+  if (!sa || !Array.isArray(sa.setups)) {
+    if (metaEl) metaEl.textContent = 'ожидание публикации с ПК-раннера';
+    kpisEl.innerHTML = '';
+    ageEl.innerHTML = '';
+    tbody.innerHTML = '<tr><td colspan="9" class="text-muted" style="text-align:center;padding:14px;white-space:normal">Аналитика сетапов появится после ближайшего цикла ПК-раннера (2–5 мин).</td></tr>';
+    if (footEl) footEl.textContent = '';
+    return;
+  }
+
+  const mode = setupAnalyticsMode === 'pathExact' ? 'pathExact' : 'full';
+  const cnt = sa.counts || {};
+  const prm = sa.params || {};
+  if (metaEl) {
+    const modeLbl = mode === 'pathExact'
+      ? `Чистый минутный путь ≤${prm.pathLagMaxMin || 20}м (SOL ${cnt.solCleanPath || 0}, BNB ${cnt.bscCleanPath || 0})`
+      : `Полная выборка (SOL ${cnt.solTotal || 0}, BNB ${cnt.bscTotal || 0} • из них ${cnt.solCleanPath || 0}+${cnt.bscCleanPath || 0} с минутным путём)`;
+    metaEl.textContent = `${modeLbl} • Обновлено ${ago(sa.updatedAt)}`;
+  }
+
+  const pnlColor = (v) => v > 0 ? 'var(--success)' : v < 0 ? 'var(--danger)' : 'var(--fg-muted)';
+  const fmtUsdSign = (v) => {
+    const n = Number(v || 0);
+    return `${n > 0 ? '+' : n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
+  };
+  const fmtAgeH = (h) => {
+    if (h == null || !Number.isFinite(Number(h))) return '—';
+    const n = Number(h);
+    if (n >= 48) return `${Math.round(n / 24)}д`;
+    if (n >= 24) return `${(n / 24).toFixed(1)}д`;
+    return `${n.toFixed(1)}ч`;
+  };
+  const badgeClass = (b) => {
+    if (b === 'EDGE') return 'edge';
+    if (b === 'TEST' || b === 'CORE' || b === 'SMALL N') return 'warn';
+    if (b === 'OFF' || b === 'FILTERED') return 'off';
+    return '';
+  };
+
+  // 1) Top 4 highlight KPI cards
+  const byId = new Map(sa.setups.map((s) => [s.id, s]));
+  const heroIds = ['sol_revival', 'sol_mature_pullback', 'sol_mature_pullback_core', 'sol_fresh'];
+  kpisEl.innerHTML = '<div class="sa-kpi-grid">' + heroIds.map((id) => {
+    const s = byId.get(id);
+    if (!s) return '';
+    const m = s[mode] || s.full || {};
+    const ev = Number(m.ev || 0);
+    const cls = id === 'sol_revival' && ev > 0 ? 'edge' : (ev < -2 ? 'danger' : '');
+    const rrStr = m.rr != null ? `${m.rr}` : '—';
+    const pfStr = m.pf >= 99 ? '∞' : (m.n ? `${m.pf}` : '—');
+    return `
+      <div class="sa-kpi ${cls}">
+        <div class="sa-kpi-head">
+          <span>${s.icon || ''} ${escapeHtml(s.shortLabel || s.label)}</span>
+          <span class="sa-badge ${badgeClass(s.badge)}">${escapeHtml(s.badge || '')}</span>
+        </div>
+        <div class="sa-kpi-ev" style="color:${m.n ? pnlColor(ev) : 'var(--fg-muted)'}">${m.n ? fmtUsdSign(ev) : '—'} <span class="text-muted" style="font-size:10.5px;font-weight:500">/ $20</span></div>
+        <div class="sa-kpi-sub">
+          N=${m.n || 0} • WR <b>${m.wr || 0}%</b> • R:R <b>${rrStr}</b><br/>
+          PF <b>${pfStr}</b> • RUG <span style="color:${(m.pctRug || 0) >= 30 ? 'var(--danger)' : 'var(--success)'}"><b>${m.pctRug || 0}%</b></span> • PnL <span style="color:${pnlColor(m.totPnl)}"><b>${fmtUsdSign(m.totPnl)}</b></span>
+        </div>
+      </div>
+    `;
+  }).join('') + '</div>';
+
+  // 2) Solana Age Bucket cards
+  const ages = sa.ageBuckets || [];
+  ageEl.innerHTML = '<div class="sa-age-grid">' + ages.map((a) => {
+    const m = a[mode] || a.full || {};
+    const ev = Number(m.ev || 0);
+    const rug = Number(m.pctRug || 0);
+    const barW = Math.max(4, Math.min(100, Math.round(Number(m.wr || 0))));
+    const barCol = ev > 0 ? 'var(--success-fill)' : (rug >= 50 ? 'var(--danger-fill)' : 'var(--warning-fill)');
+    return `
+      <div class="sa-age-card">
+        <div class="sa-age-top">
+          <span style="font-weight:600">${escapeHtml(a.label)} <span class="mono text-muted" style="font-size:10.5px">(N=${m.n || 0})</span></span>
+          <span class="mono" style="font-weight:700;color:${m.n ? pnlColor(ev) : 'var(--fg-muted)'}">${m.n ? fmtUsdSign(ev) : '—'}</span>
+        </div>
+        <div class="sa-bar-track"><div class="sa-bar-fill" style="width:${barW}%;background:${barCol}"></div></div>
+        <div class="mono text-muted" style="font-size:10.5px;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap">
+          <span>WR <b>${m.wr || 0}%</b> • 2x <b>${m.pct2x || 0}%</b> • PF <b>${m.pf >= 99 ? '∞' : (m.pf || 0)}</b></span>
+          <span>RUG <b style="color:${rug >= 30 ? 'var(--danger)' : rug === 0 ? 'var(--success)' : 'var(--warning)'}">${rug}%</b> • <b style="color:${pnlColor(m.totPnl)}">${fmtUsdSign(m.totPnl)}</b></span>
+        </div>
+      </div>
+    `;
+  }).join('') + '</div>';
+
+  // 3) Full Setup Comparison Table with expandable trade drilldown
+  const rowsHtml = sa.setups.map((s) => {
+    const m = s[mode] || s.full || {};
+    const hasTrades = Array.isArray(m.trades) && m.trades.length > 0;
+    const isOpen = hasTrades && expandedSetupAnalyticsId === s.id;
+    const rrStr = m.rr != null ? Number(m.rr).toFixed(2) : '—';
+    const pfStr = m.pf >= 99 ? '∞' : (m.n ? Number(m.pf).toFixed(2) : '—');
+    const ev = Number(m.ev || 0);
+    const tot = Number(m.totPnl || 0);
+    const rug = Number(m.pctRug || 0);
+
+    const mainRow = `<tr class="${hasTrades ? 'sa-row-click' : ''}" ${hasTrades ? `data-said="${escapeAttr(s.id)}"` : ''}>
+      <td>
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+          <span>${s.icon || ''}</span>
+          <span style="font-weight:600">${escapeHtml(s.label)}</span>
+          ${s.badge ? `<span class="sa-badge ${badgeClass(s.badge)}">${escapeHtml(s.badge)}</span>` : ''}
+          ${hasTrades ? `<span class="text-muted" style="font-size:10px">${isOpen ? '▴' : '▾'}</span>` : ''}
+        </div>
+        <div class="text-muted" style="font-size:10px">${escapeHtml(s.rule || '')}</div>
+      </td>
+      <td class="mono">${m.n || 0}</td>
+      <td class="mono">${m.n ? `${m.pct2x}%` : '—'}</td>
+      <td class="mono" style="color:${rug >= 30 ? 'var(--danger)' : rug === 0 && m.n ? 'var(--success)' : 'inherit'}">${m.n ? `${rug}%` : '—'}</td>
+      <td class="mono"><b>${m.n ? `${m.wr}%` : '—'}</b><div class="text-muted" style="font-size:10px">${m.n ? `${m.wins}W/${m.losses}L` : ''}</div></td>
+      <td class="mono">${rrStr}</td>
+      <td class="mono" style="font-weight:700;color:${m.pf >= 1.5 ? 'var(--success)' : m.pf > 0 && m.pf < 1 ? 'var(--danger)' : 'inherit'}">${pfStr}</td>
+      <td class="mono" style="font-weight:700;color:${m.n ? pnlColor(ev) : 'var(--fg-muted)'}">${m.n ? fmtUsdSign(ev) : '—'}</td>
+      <td class="mono" style="font-weight:700;color:${m.n ? pnlColor(tot) : 'var(--fg-muted)'}">${m.n ? fmtUsdSign(tot) : '—'}</td>
+    </tr>`;
+
+    if (!isOpen) return mainRow;
+
+    const tradesHtml = m.trades.map((t) => {
+      const chainMeta = CHAIN_CFG[t.chain === 'bsc' ? 'bsc' : 'solana'] || CHAIN_CFG.solana;
+      const gmgnUrl = `https://gmgn.ai/${chainMeta.gmgn}/token/${encodeURIComponent(t.mint || '')}`;
+      const dexUrl = `https://dexscreener.com/${chainMeta.dex}/${encodeURIComponent(t.mint || '')}`;
+      return `<div class="sa-trade-item">
+        <div>
+          <a href="${gmgnUrl}" target="_blank" rel="noopener" style="font-weight:700">$${escapeHtml(t.symbol)}</a>
+          <a href="${dexUrl}" target="_blank" rel="noopener" class="text-muted" style="font-size:10px;margin-left:4px">DEX</a>
+          <span class="mono text-muted" style="font-size:10px;margin-left:6px">${ago(t.ts)} • возр. ${fmtAgeH(t.ageH)} • вход ${fmtUsd(t.entryMcap)} • пик <b>${Number(t.maxX || 1).toFixed(2)}x</b></span>
+        </div>
+        <div class="mono" style="display:flex;align-items:center;gap:8px">
+          <span class="text-muted" style="font-size:10px">${escapeHtml(t.exitReason || '')}</span>
+          <b style="color:${pnlColor(t.pnl)}">${fmtUsdSign(t.pnl)}</b>
+        </div>
+      </div>`;
+    }).join('');
+
+    return mainRow + `<tr><td colspan="9" class="sa-drill-cell"><div class="sa-trade-list">${tradesHtml}</div></td></tr>`;
+  }).join('');
+
+  tbody.innerHTML = rowsHtml;
+  tbody.querySelectorAll('tr[data-said]').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      const id = tr.dataset.said;
+      expandedSetupAnalyticsId = expandedSetupAnalyticsId === id ? null : id;
+      renderSetupAnalytics();
+    });
+  });
+
+  if (footEl) {
+    footEl.textContent = `Симуляция на $${prm.betUsd || 20}: вход +${prm.entrySlipPct || 2}% слиппедж, выход -${prm.exitSlipPct || 1.5}%, комиссия ${prm.feePct || 1}% + $${prm.gasUsd || 0.25} газ, лестница 50% @ 2x → BE, 40% @ 4x, 10% @ ${prm.tpCapX || 10}x, таймаут 72ч. Звёздочка (*) = старые сигналы до запуска минутного трекера пути.`;
+  }
+}
+
 function renderJournal() {
   try { renderPaperTrader(); } catch (e) { console.error('renderPaperTrader:', e); }
+  try { renderSetupAnalytics(); } catch (e) { console.error('renderSetupAnalytics:', e); }
   const meta = CHAIN_CFG[activeChain];
   const j = STATE.journal || { total: 0, hit2xPct: 0, hit3xPct: 0, rugCount: 0, rugPct: 0, streamStats: [], factorStats: [], entries: [], favoriteMints: [] };
   const rugCount = j.rugCount != null ? j.rugCount : (j.entries || []).filter(isRugEntryBrowser).length;
@@ -4737,6 +5078,9 @@ async function syncRemoteSnapshot(silent = true, force = false) {
     }
     if (snap.paper && Number(snap.paper.updatedAt || 0) >= Number(BSTORE.paper?.updatedAt || 0)) {
       BSTORE.paper = snap.paper;
+    }
+    if (snap.setupAnalytics && Number(snap.setupAnalytics.updatedAt || 0) >= Number(BSTORE.setupAnalytics?.updatedAt || 0)) {
+      BSTORE.setupAnalytics = snap.setupAnalytics;
     }
     if (snap.settings?.heliusConfigured) {
       BSTORE.settings.heliusConfigured = true;

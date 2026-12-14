@@ -59,6 +59,21 @@ function buildFullSnapshot() {
     try { paper = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.paper || null; } catch {}
   }
 
+  // Live setup analytics (WR, R:R, PF, EV, PnL, age buckets) — uses full journal_path on PC runner
+  let setupAnalytics = null;
+  try {
+    const computed = require('./setupAnalytics').getSetupAnalytics();
+    const hasPaths = Number(computed?.counts?.solCleanPath || 0) > 0;
+    if (computed && (process.env.RADAR_RUNNER === 'local' || hasPaths)) {
+      setupAnalytics = computed;
+    } else {
+      const prev = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.setupAnalytics || null;
+      setupAnalytics = prev || computed;
+    }
+  } catch {
+    try { setupAnalytics = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.setupAnalytics || null; } catch {}
+  }
+
   return {
     chains: {
       solana: sol,
@@ -70,6 +85,7 @@ function buildFullSnapshot() {
     walletJobRunning: false,
     journal: sol.journal,
     paper,
+    setupAnalytics,
     settings: {
       ...s,
       heliusConfigured: Boolean(s.heliusApiKey),
