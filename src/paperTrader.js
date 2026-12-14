@@ -18,6 +18,7 @@ const GAS_FEE_USD = Number(process.env.PAPER_GAS_USD || 0.25);             // $0
 const POLL_SEC = Number(process.env.PAPER_POLL_SEC || 30);
 const MAX_HOLD_PRE_TP1_H = Number(process.env.PAPER_MAX_HOLD_H || 72);
 const MAX_HOLD_MOONBAG_H = Number(process.env.PAPER_MAX_MOONBAG_H || 168); // 7 days
+const ENABLE_BSC_PAPER = process.env.PAPER_ENABLE_BSC === '1'; // off by default until BNB season returns
 
 const TP1_X = 2.0;
 const TP1_SHARE = 0.50;
@@ -159,7 +160,9 @@ function classifyPaperSetup(cand) {
   }
 
   // 4. BSC Early Smart (<$250K + >=2 smarts holding) -> SL -30%
+  // Disabled by default (path-exact backtest negative with SL; re-enable via PAPER_ENABLE_BSC=1 during BNB season)
   if (
+    ENABLE_BSC_PAPER &&
     c === 'bsc' &&
     mcap < 250000 &&
     sm.holding >= 2 && sm.strongSmart &&
