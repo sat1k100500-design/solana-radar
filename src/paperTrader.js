@@ -10,6 +10,7 @@ const MAX_ACTIVE_RISK = Number(process.env.PAPER_MAX_OPEN || 20);
 const MAX_TOTAL_OPEN = Number(process.env.PAPER_MAX_TOTAL_OPEN || 30);
 const COOLDOWN_MS = Number(process.env.PAPER_COOLDOWN_H || 24) * 3600 * 1000;
 const MAX_SIGNAL_AGE_MIN = Number(process.env.PAPER_MAX_SIGNAL_AGE_MIN || 30);
+const MAX_MATURE_WAIT_MIN = Number(process.env.PAPER_MAX_MATURE_WAIT_MIN || 360);
 const ENTRY_SLIPPAGE = Number(process.env.PAPER_ENTRY_SLIPPAGE || 0.02);   // +2.0% entry slippage
 const EXIT_SLIPPAGE = Number(process.env.PAPER_EXIT_SLIPPAGE || 0.015);    // -1.5% exit slippage on sells/SL
 const SWAP_FEE_PCT = Number(process.env.PAPER_FEE_PCT || 0.01);            // 1.0% DEX + bot fee
@@ -205,11 +206,15 @@ function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
   `).get(c, mint, now - COOLDOWN_MS);
   if (recent) return null;
 
-  // Fresh-discovery guard: only enter within MAX_SIGNAL_AGE_MIN of first journal discovery
-  // for the same 72h wave, and block entries that already bled >15%, chased >15%, or dumped after a >=1.35x spike.
+  // Fresh-discovery guard:
+  // - If a TG alert already fired for this 72h wave, only allow entry within MAX_SIGNAL_AGE_MIN (30m) of that alert.
+  // - If the token was already a mature/high-score setup at first journal discovery, enforce MAX_SIGNAL_AGE_MIN (30m)
+  //   plus strict anti-chase (+15%) and post-spike dump protection.
+  // - If it first entered the journal immature (e.g. <3h or score <65 Mid-Cap Pulse like $WEIGHTS) and later matured
+  //   into a valid setup for the first time, allow up to MAX_MATURE_WAIT_MIN (6h) as long as it hasn't bled >15%.
   try {
     const jRow = db.prepare(`
-      SELECT entry_mcap, peak_mcap, created_at FROM signal_journal
+      SELECT score, stream_label, entry_mcap, peak_mcap, created_at, factors_json FROM signal_journal
       WHERE mint = ? AND COALESCE(chain, 'solana') = ?
       ORDER BY created_at DESC LIMIT 1
     `).get(mint, c);
@@ -217,11 +222,32 @@ function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
       const signalAgeMin = (now - Number(jRow.created_at)) / 60000;
       const withinSameWave = signalAgeMin >= -5 && signalAgeMin < 72 * 60;
       if (withinSameWave) {
-        if (signalAgeMin > MAX_SIGNAL_AGE_MIN) return null;
+        let jf = {};
+        try { jf = JSON.parse(jRow.factors_json || '{}'); } catch {}
         const jEntry = Number(jRow.entry_mcap || 0);
         const jPeak = Number(jRow.peak_mcap || 0);
-        if (jEntry > 0 && (entryMcap < jEntry * 0.85 || entryMcap > jEntry * 1.15)) return null;
-        if (jEntry > 0 && jPeak >= jEntry * 1.35 && entryMcap < jPeak * 0.80) return null;
+        const tgAlertAt = Number(jf.tgAlertAt || 0);
+        const initScore = Number(jRow.score || 0);
+        const initAgeH = jf.ageHours != null ? Number(jf.ageHours) : 99;
+        const wasAlreadyMatureSetup = Boolean(jf.isVeteranRevival) || (initScore >= 65 && initAgeH >= 3);
+
+        // Always block entries that already bled >15% below initial discovery
+        if (jEntry > 0 && entryMcap < jEntry * 0.85) return null;
+
+        if (tgAlertAt > 0) {
+          const tgAgeMin = (now - tgAlertAt) / 60000;
+          if (tgAgeMin > MAX_SIGNAL_AGE_MIN) return null;
+          const tgBase = Number(jf.tgAlertMcap || jEntry || 0);
+          if (tgBase > 0 && (entryMcap < tgBase * 0.85 || entryMcap > tgBase * 1.15)) return null;
+          if (jEntry > 0 && jPeak >= jEntry * 1.35 && entryMcap < jPeak * 0.80) return null;
+        } else if (wasAlreadyMatureSetup) {
+          if (signalAgeMin > MAX_SIGNAL_AGE_MIN) return null;
+          if (jEntry > 0 && entryMcap > jEntry * 1.15) return null;
+          if (jEntry > 0 && jPeak >= jEntry * 1.35 && entryMcap < jPeak * 0.80) return null;
+        } else {
+          // Immature journal entry maturing into a valid setup for the first time
+          if (signalAgeMin > MAX_MATURE_WAIT_MIN) return null;
+        }
       }
     }
   } catch { /* signal_journal may be absent in minimal tests */ }
