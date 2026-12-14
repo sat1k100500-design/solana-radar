@@ -373,7 +373,11 @@ function getSmartWalletSet() {
   if (Date.now() - smartCache.at < 600_000) return smartCache.set;
   const rows = db.prepare(`
     SELECT address FROM wallets
-    WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0 AND tier IN ('S', 'A')
+    WHERE COALESCE(chain, 'solana') = 'solana' AND is_banned = 0
+      AND (
+        tier IN ('S', 'A', 'CEX')
+        OR (score >= 85 AND tokens_hit >= 2 AND COALESCE(median_x, 0) >= 2)
+      )
   `).all();
   smartCache = { at: Date.now(), set: new Set(rows.map((r) => r.address)) };
   return smartCache.set;

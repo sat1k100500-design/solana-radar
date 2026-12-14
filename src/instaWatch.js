@@ -261,8 +261,11 @@ async function tick() {
       }
       // Drained pool after the first half hour: nothing left to measure
       let done = now - r.migrated_at > 1800_000 && quoteSol < 0.5 ? 1 : 0;
-      if (r.first_mcap_sol == null && base / supply < PAINTED_POOL_SHARE) {
-        db.prepare('UPDATE insta_tokens SET invalid = ? WHERE mint = ?').run(`капа нарисована: в пуле ${(100 * base / supply).toFixed(1)}% токенов`, r.mint);
+      if (r.first_mcap_sol == null && (base / supply < PAINTED_POOL_SHARE || mcap > MIG_MCAP_SOL * 12 || quoteSol > 1500)) {
+        const why = base / supply < PAINTED_POOL_SHARE
+          ? `капа нарисована: в пуле ${(100 * base / supply).toFixed(1)}% токенов`
+          : `капа нарисована: ${Math.round(mcap)} SOL (пул ${Math.round(quoteSol)} SOL)`;
+        db.prepare('UPDATE insta_tokens SET invalid = ? WHERE mint = ?').run(why, r.mint);
         done = 1;
       }
       upd.run(now, mcap, quoteSol, mcap, now, peak, newPeak ? now : r.peak_at, minAfter, buyerPct, devPct,
@@ -297,7 +300,7 @@ function getInstaSnapshot(now = Date.now()) {
       buyerIsDev: buyers[0]?.dev === true, buyerTxs: buyers[0] ? (buyers[0].capped ? '50+' : buyers[0].txs) : null, buyerAgeMin: buyers[0] && !buyers[0].capped ? (buyers[0].ageMin ?? null) : null,
       halfMin: min(r.buyer_half_at), halfX: x(r.buyer_half_mcap_sol), outMin: min(r.buyer_out_at), outX: x(r.buyer_out_mcap_sol),
       done: r.done === 1, err: r.setup_err || null,
-      invalid: r.invalid || m?.invalid || (first > MIG_MCAP_SOL * 20 ? 'капа нарисована' : null), // rows from before the pool-share check
+      invalid: r.invalid || m?.invalid || (first > MIG_MCAP_SOL * 12 || Number(r.cur_quote_sol || 0) > 1500 ? 'капа нарисована' : null), // rows from before the pool-share check
       bigSupply: isBigSupply(r), supplyB: Number((Number(r.supply_raw || SUPPLY_RAW) / 1e15).toFixed(2))
     };
   };
@@ -322,6 +325,9 @@ function getInstaSnapshot(now = Date.now()) {
 let timer = null;
 function startInstaWatch() {
   if (timer) return;
+  try {
+    db.prepare(`UPDATE insta_tokens SET invalid = 'капа нарисована', done = 1 WHERE invalid IS NULL AND (first_mcap_sol > ? OR cur_quote_sol > 1500)`).run(MIG_MCAP_SOL * 12);
+  } catch { /* ignore */ }
   timer = setInterval(() => { tick().catch(() => {}); }, 5000);
 }
 function stopInstaWatch() { if (timer) clearInterval(timer); timer = null; }

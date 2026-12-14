@@ -139,10 +139,43 @@ async function bnbUsd() {
   } catch { /* keep old */ }
   return bnbUsdCache.v;
 }
+const quoteUsdCache = new Map(); // quote addr -> { v, at }
 function quoteUsdSync(quote) {
-  if (!quote || quote === WBNB || /^0x0+$/.test(quote)) return bnbUsdCache.v || null;
-  if (STABLES.has(quote)) return 1;
+  const q = String(quote || '').toLowerCase();
+  if (!q || q === WBNB || /^0x0+$/.test(q)) return bnbUsdCache.v || null;
+  if (STABLES.has(q)) return 1;
+  const cached = quoteUsdCache.get(q);
+  if (cached && cached.v > 0) return cached.v;
   return null;
+}
+async function resolveQuoteUsd(quote) {
+  const q = String(quote || '').toLowerCase();
+  if (!q || q === WBNB || /^0x0+$/.test(q)) return (await bnbUsd()) || null;
+  if (STABLES.has(q)) return 1;
+  const cached = quoteUsdCache.get(q);
+  if (cached && Date.now() - cached.at < 15 * 60_000) return cached.v;
+  try {
+    const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${q}`, { signal: AbortSignal.timeout(8000) });
+    if (res.ok) {
+      const j = await res.json();
+      const bscPairs = (j?.pairs || []).filter((p) => p?.chainId === 'bsc' && Number(p?.priceUsd) > 0);
+      bscPairs.sort((a, b) => Number(b?.liquidity?.usd || 0) - Number(a?.liquidity?.usd || 0));
+      const price = Number(bscPairs[0]?.priceUsd || 0);
+      if (price > 0) {
+        quoteUsdCache.set(q, { v: price, at: Date.now() });
+        return price;
+      }
+    }
+  } catch { /* ignore */ }
+  quoteUsdCache.set(q, { v: cached?.v || null, at: Date.now() });
+  return cached?.v || null;
+}
+async function backfillQuoteUsd() {
+  const missing = db.prepare('SELECT DISTINCT quote FROM bsc_migrations WHERE quote_usd IS NULL AND quote IS NOT NULL LIMIT 15').all();
+  for (const { quote } of missing) {
+    const usd = await resolveQuoteUsd(quote);
+    if (usd > 0) db.prepare('UPDATE bsc_migrations SET quote_usd = ? WHERE quote = ? AND quote_usd IS NULL').run(usd, quote);
+  }
 }
 
 // ---------------------------------------------------------------- feed state
@@ -346,9 +379,10 @@ async function setup(token) {
     const top = big.find((e) => e.big);
     addLog('bsc-curve', `Мгновенная миграция ${r.platform}: $${symbol} за ${Math.round(r.ttm_sec)} с, ${top ? `${top.dev ? 'сам дев' : 'покупатель'} взял ${top.pct.toFixed(0)}%` : 'крупных покупателей нет'}`, 'info');
   }
+  const resolvedQuoteUsd = await resolveQuoteUsd(quote);
   db.prepare(`UPDATE bsc_migrations SET setup_at = ?, setup_err = NULL, symbol = ?, name = ?, quote = ?, quote_usd = ?, base_is_token0 = ?, decimals_base = ?, decimals_quote = ?,
     supply = ?, buyers_json = ?, buyer_bought_pct = ? WHERE token = ?`)
-    .run(Date.now(), symbol, name, quote, quoteUsdSync(quote), baseIs0, decBase, decQuote, supply, buyersJson, boughtPct, token);
+    .run(Date.now(), symbol, name, quote, resolvedQuoteUsd, baseIs0, decBase, decQuote, supply, buyersJson, boughtPct, token);
   await tick([token]);
 }
 
@@ -548,8 +582,9 @@ function startBscCurve() {
     tickBusy = true;
     try { await bnbUsd(); await tick(); await fillMeta(); } catch { /* next round */ } finally { tickBusy = false; }
   }, 5000);
+  backfillQuoteUsd().catch(() => {});
   loop();
 }
 function stopBscCurve() { if (timer) clearInterval(timer); if (tickTimer) clearInterval(tickTimer); timer = null; tickTimer = null; }
 
-module.exports = { startBscCurve, stopBscCurve, getBscCurveSnapshot, poll, tick, setup, onMigration, fillMeta, rpc, calls, bnbUsd, _state: st };
+module.exports = { startBscCurve, stopBscCurve, getBscCurveSnapshot, poll, tick, setup, onMigration, fillMeta, rpc, calls, bnbUsd, resolveQuoteUsd, backfillQuoteUsd, _state: st };
