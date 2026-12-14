@@ -4,11 +4,12 @@ const { db, addLog } = require('./db');
 const { PURGED_MINTS, normalizeChain, normalizeAddress } = require('./config');
 const { getDexTokensBatch } = require('./providers');
 
-const START_BANKROLL_USD = Number(process.env.PAPER_BANKROLL_USD || 350);
+const START_BANKROLL_USD = Number(process.env.PAPER_BANKROLL_USD || 1000);
 const BET_USD = Number(process.env.PAPER_BET_USD || 20);
-const MAX_ACTIVE_RISK = Number(process.env.PAPER_MAX_OPEN || 5);
-const MAX_TOTAL_OPEN = Number(process.env.PAPER_MAX_TOTAL_OPEN || 12);
+const MAX_ACTIVE_RISK = Number(process.env.PAPER_MAX_OPEN || 20);
+const MAX_TOTAL_OPEN = Number(process.env.PAPER_MAX_TOTAL_OPEN || 30);
 const COOLDOWN_MS = Number(process.env.PAPER_COOLDOWN_H || 24) * 3600 * 1000;
+const MAX_SIGNAL_AGE_MIN = Number(process.env.PAPER_MAX_SIGNAL_AGE_MIN || 30);
 const ENTRY_SLIPPAGE = Number(process.env.PAPER_ENTRY_SLIPPAGE || 0.02);   // +2.0% entry slippage
 const EXIT_SLIPPAGE = Number(process.env.PAPER_EXIT_SLIPPAGE || 0.015);    // -1.5% exit slippage on sells/SL
 const SWAP_FEE_PCT = Number(process.env.PAPER_FEE_PCT || 0.01);            // 1.0% DEX + bot fee
@@ -193,6 +194,9 @@ function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
 
   const now = Number(cand.now || Date.now());
 
+  const entryMcap = Number(cand.mcap || 0);
+  if (!(entryMcap > 0)) return null;
+
   // Prevent duplicate open trade or re-entry within cooldown window
   const recent = db.prepare(`
     SELECT id, status, opened_at FROM paper_trades
@@ -200,6 +204,27 @@ function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
     ORDER BY opened_at DESC LIMIT 1
   `).get(c, mint, now - COOLDOWN_MS);
   if (recent) return null;
+
+  // Fresh-discovery guard: only enter within MAX_SIGNAL_AGE_MIN of first journal discovery
+  // for the same 72h wave, and block entries that already bled >15%, chased >15%, or dumped after a >=1.35x spike.
+  try {
+    const jRow = db.prepare(`
+      SELECT entry_mcap, peak_mcap, created_at FROM signal_journal
+      WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+      ORDER BY created_at DESC LIMIT 1
+    `).get(mint, c);
+    if (jRow && jRow.created_at) {
+      const signalAgeMin = (now - Number(jRow.created_at)) / 60000;
+      const withinSameWave = signalAgeMin >= -5 && signalAgeMin < 72 * 60;
+      if (withinSameWave) {
+        if (signalAgeMin > MAX_SIGNAL_AGE_MIN) return null;
+        const jEntry = Number(jRow.entry_mcap || 0);
+        const jPeak = Number(jRow.peak_mcap || 0);
+        if (jEntry > 0 && (entryMcap < jEntry * 0.85 || entryMcap > jEntry * 1.15)) return null;
+        if (jEntry > 0 && jPeak >= jEntry * 1.35 && entryMcap < jPeak * 0.80) return null;
+      }
+    }
+  } catch { /* signal_journal may be absent in minimal tests */ }
 
   // Enforce active-risk cap (trades before 2x TP1) and total open cap
   const openStats = db.prepare(`
@@ -213,9 +238,6 @@ function maybeOpenPaperTrade(cand, { forceEnable = false } = {}) {
 
   const cash = getAvailableCashUsd();
   if (cash < BET_USD) return null;
-
-  const entryMcap = Number(cand.mcap || 0);
-  if (!(entryMcap > 0)) return null;
 
   const fillMcap = entryMcap * (1 + ENTRY_SLIPPAGE);
   const entryFee = r2(BET_USD * SWAP_FEE_PCT + GAS_FEE_USD);
@@ -602,6 +624,8 @@ function getPaperSnapshot({ forceInclude = false } = {}) {
       startBankrollUsd: START_BANKROLL_USD,
       betUsd: BET_USD,
       maxActiveRisk: MAX_ACTIVE_RISK,
+      maxTotalOpen: MAX_TOTAL_OPEN,
+      maxSignalAgeMin: MAX_SIGNAL_AGE_MIN,
       entrySlippagePct: Math.round(ENTRY_SLIPPAGE * 1000) / 10,
       exitSlippagePct: Math.round(EXIT_SLIPPAGE * 1000) / 10,
       feePct: Math.round(SWAP_FEE_PCT * 1000) / 10,
@@ -622,8 +646,8 @@ function getPaperSnapshot({ forceInclude = false } = {}) {
     losses,
     winrate,
     bySetup: [...setupMap.values()].sort((a, b) => b.pnlUsd - a.pnlUsd),
-    open: open.slice(0, 20),
-    closed: closed.slice(0, 50)
+    open: open.slice(0, 30),
+    closed: closed.slice(0, 60)
   };
 }
 
