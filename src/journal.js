@@ -151,13 +151,14 @@ function computeOhlcvExtrema(ohlcv, entryTsMs, curMcap, curPrice, entryMcap, ent
 }
 
 /**
- * Update all open journal entries (within 48h window) using batched DexScreener prices
- * plus GeckoTerminal 5m/15m OHLCV candles so post-call ATH peaks are never missed between refreshes.
+ * Update all open journal entries (48h for dead/flat/rugged calls; 14d for surviving/2x+ runners)
+ * using batched DexScreener prices plus GeckoTerminal 5m/15m OHLCV candles so post-call ATH peaks
+ * are never missed between refreshes.
  */
 async function updateJournalOutcomes(chainFilter = null) {
   const openRows = chainFilter
-    ? db.prepare("SELECT * FROM signal_journal WHERE closed_at IS NULL AND COALESCE(chain, 'solana') = ? ORDER BY created_at DESC LIMIT 90").all(normalizeChain(chainFilter))
-    : db.prepare('SELECT * FROM signal_journal WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 120').all();
+    ? db.prepare("SELECT * FROM signal_journal WHERE closed_at IS NULL AND COALESCE(chain, 'solana') = ? ORDER BY created_at DESC LIMIT 150").all(normalizeChain(chainFilter))
+    : db.prepare('SELECT * FROM signal_journal WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 220').all();
 
   if (!openRows.length) return 0;
 
@@ -170,6 +171,7 @@ async function updateJournalOutcomes(chainFilter = null) {
 
   const now = Date.now();
   const maxAgeMs = 48 * 3600 * 1000;
+  const winnerMaxAgeMs = 14 * 24 * 3600 * 1000;
 
   const updateStmt = db.prepare(`
     UPDATE signal_journal SET
@@ -179,6 +181,7 @@ async function updateJournalOutcomes(chainFilter = null) {
       max_x = ?,
       max_dd_pct = ?,
       verdict = ?,
+      factors_json = ?,
       updated_at = ?,
       closed_at = ?
     WHERE id = ?
@@ -263,7 +266,9 @@ async function updateJournalOutcomes(chainFilter = null) {
       const curDdPct = ((curMcap - entry) / entry) * 100;
       const isRugged = isDrainedPool || curDdPct <= -90 || maxDdPct <= -90;
 
-      const expired = (now - row.created_at) >= maxAgeMs;
+      const expired = ageMs >= maxAgeMs;
+      const winnerExpired = ageMs >= winnerMaxAgeMs;
+      const isSurvivingRunner = !isRugged && (maxX >= 2.0 || curMcap >= entry * 0.70);
       let verdict = row.verdict || 'ACTIVE';
       let closedAt = null;
 
@@ -274,19 +279,31 @@ async function updateJournalOutcomes(chainFilter = null) {
         if (expired) closedAt = now;
       } else if (maxX >= 3.0) {
         verdict = '3x+ HIT';
-        if (expired) closedAt = now;
+        if (winnerExpired) closedAt = now;
       } else if (maxX >= 2.0) {
         verdict = '2x HIT';
-        if (expired) closedAt = now;
+        if (winnerExpired) closedAt = now;
       } else if (curMcap <= entry * 0.55 && expired) {
         verdict = 'STOP';
         closedAt = now;
-      } else if (expired) {
+      } else if (expired && !isSurvivingRunner) {
+        verdict = maxX >= 1.3 ? 'SMALL WIN' : 'FLAT/DEAD';
+        closedAt = now;
+      } else if (winnerExpired) {
         verdict = maxX >= 1.3 ? 'SMALL WIN' : 'FLAT/DEAD';
         closedAt = now;
       }
 
-      updateStmt.run(curMcap, peakMcap, minMcap, maxX, maxDdPct, verdict, now, closedAt, row.id);
+      let nextFactorsJson = row.factors_json || '{}';
+      try {
+        const f = JSON.parse(nextFactorsJson);
+        if (f && Number(f.tgAlertMcap || 0) > 0 && peakMcap > Number(f.tgPeakMcap || 0)) {
+          f.tgPeakMcap = Math.round(peakMcap);
+          nextFactorsJson = JSON.stringify(f);
+        }
+      } catch {}
+
+      updateStmt.run(curMcap, peakMcap, minMcap, maxX, maxDdPct, verdict, nextFactorsJson, now, closedAt, row.id);
       if (pair) {
         const liveLiq = Number(pair.liquidity?.usd || 0);
         const liveVol1h = Number(pair.volume?.h1 || 0);
