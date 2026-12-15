@@ -204,6 +204,10 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   const priceChange24h = Number(pair.priceChange?.h24 || 0);
   if (isEvm) {
     if (sec?.isHoneypot) rejectReasons.push('Honeypot (нельзя продать)');
+    if (sec?.hpSiphoned > 0) rejectReasons.push(`Слив балансов холдеров (${sec.hpSiphoned} кош. — Honeypot.is)`);
+    if (sec && sec.hpFailedHolders >= 3 && sec.hpFailedHolders > sec.hpSuccessHolders) {
+      rejectReasons.push(`Холдеры не могут продать (${sec.hpFailedHolders} fail / ${sec.hpSuccessHolders} ok)`);
+    }
     if (sec?.ownerCanChangeBalance) rejectReasons.push('Owner может менять балансы');
     if (sec?.hiddenOwner) rejectReasons.push('Скрытый владелец (фейк renounce)');
     if (sec?.canTakeBack) rejectReasons.push('Может вернуть права владельца');
@@ -215,9 +219,30 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
     if (sec?.isMintable) rejectReasons.push('Mintable контракт');
     if (sec?.isProxy) rejectReasons.push('Proxy контракт');
     if (sec?.isBlacklisted) rejectReasons.push('Blacklist функция');
-    if (c === 'eth' && !opts.manualCheck) {
-      if (ageHours > 0 && ageHours < 3) rejectReasons.push('Свежая пара (<3ч) — жёсткий фильтр ETH');
-      if (structure.drawdownPct > 65 && !structure.isReversal) rejectReasons.push(`Глубокий слив (${Math.round(structure.drawdownPct)}% > 65%)`);
+    if (c === 'eth') {
+      const isEthV4 = String(poolAddress || '').length === 66
+        || (Array.isArray(pair.labels) && pair.labels.some((l) => String(l).toLowerCase() === 'v4'));
+      if (isEthV4) rejectReasons.push('Uniswap v4 пул (не проверяется Honeypot.is, риск hook/скама)');
+      if (!sec || !sec.hpSimulated) rejectReasons.push('Нет симуляции продажи Honeypot.is');
+      if (sec && !sec.openSource) rejectReasons.push('Закрытый исходный код контракта');
+      const liqBase = Number(pair.liquidity?.base || 0);
+      const totalSupply = Number(sec?.totalSupply || 0);
+      if (totalSupply > 0 && liqBase > 0) {
+        const poolSupplyPct = (liqBase / totalSupply) * 100;
+        if (poolSupplyPct < 3) {
+          rejectReasons.push(`Мало токенов в пуле (${poolSupplyPct.toFixed(1)}% < 3% саплая — риск бот-фермы)`);
+        }
+      }
+      if (mcap > 0 && liquidity >= mcap * 0.85) {
+        rejectReasons.push(`Подставной пул: ликвидность $${Math.round(liquidity / 1000)}K ≈ капе $${Math.round(mcap / 1000)}K`);
+      }
+      if (priceChange24h >= 10000) {
+        rejectReasons.push(`Аномальный вертикальный памп (+${Math.round(priceChange24h)}% за 24ч)`);
+      }
+      if (!opts.manualCheck) {
+        if (ageHours > 0 && ageHours < 3) rejectReasons.push('Свежая пара (<3ч) — жёсткий фильтр ETH');
+        if (structure.drawdownPct > 65 && !structure.isReversal) rejectReasons.push(`Глубокий слив (${Math.round(structure.drawdownPct)}% > 65%)`);
+      }
     }
   } else {
     if (sec?.mintAuthority) rejectReasons.push('Mint authority active');
@@ -657,6 +682,15 @@ async function runMarketScan(chain = 'solana') {
       const effMinMcap = isWalletFirst ? Math.min(scanMinMcap, 50000) : scanMinMcap;
       const effMinVol = isWalletFirst ? Math.min(scanMinVol, 3000) : scanMinVol;
       const effMinLiq = isWalletFirst ? Math.min(scanMinLiq, 12000) : scanMinLiq;
+
+      if (isEthObserver) {
+        const isEthV4 = String(pair.pairAddress || '').length === 66
+          || (Array.isArray(pair.labels) && pair.labels.some((l) => String(l).toLowerCase() === 'v4'));
+        if (isEthV4 || Number(pair.priceChange?.h24 || 0) >= 10000) {
+          rejectedPre++;
+          continue;
+        }
+      }
 
       if (
         mcap < effMinMcap ||

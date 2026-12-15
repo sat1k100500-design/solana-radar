@@ -566,6 +566,12 @@ async function getEvmSecurityReport(address, chain = 'bsc') {
       }
     }
 
+    const hpSimulated = hp?.simulationSuccess === true;
+    const hpSuccessHolders = Number(hp?.holderAnalysis?.successful || 0);
+    const hpFailedHolders = Number(hp?.holderAnalysis?.failed || 0);
+    const hpSiphoned = Number(hp?.holderAnalysis?.siphoned || 0);
+    const totalSupply = Number(gp?.total_supply || 0);
+
     const totalHolders = Number(gp?.holder_count || hp?.token?.totalHolders || 0);
     const creatorPct = Number(((Number(gp?.creator_percent || 0)) * 100).toFixed(2));
 
@@ -577,6 +583,11 @@ async function getEvmSecurityReport(address, chain = 'bsc') {
 
     const risks = [];
     if (isHoneypot) risks.push({ name: 'Honeypot detected', level: 'danger', value: 'Cannot sell' });
+    if (hpSiphoned > 0) risks.push({ name: 'Holders siphoned', level: 'danger', value: `${hpSiphoned} wallets drained` });
+    if (hpFailedHolders >= 3 && hpFailedHolders > hpSuccessHolders) {
+      risks.push({ name: 'Holders failed to sell', level: 'danger', value: `${hpFailedHolders} failed / ${hpSuccessHolders} ok` });
+    }
+    if (c === 'eth' && !hpSimulated) risks.push({ name: 'Honeypot.is unverified', level: 'danger', value: 'No sell simulation' });
     if (ownerCanChangeBalance) risks.push({ name: 'Owner can change balance', level: 'danger', value: 'Yes' });
     if (hiddenOwner) risks.push({ name: 'Hidden owner', level: 'danger', value: 'Yes' });
     if (canTakeBack) risks.push({ name: 'Can reclaim ownership', level: 'danger', value: 'Yes' });
@@ -594,6 +605,11 @@ async function getEvmSecurityReport(address, chain = 'bsc') {
       mintAuthority: isMintable ? 'mintable' : null,
       freezeAuthority: (isBlacklisted || transferPausable) ? 'blacklist' : null,
       isHoneypot,
+      hpSimulated,
+      hpSuccessHolders,
+      hpFailedHolders,
+      hpSiphoned,
+      totalSupply,
       buyTax,
       sellTax,
       isMintable,
@@ -613,7 +629,7 @@ async function getEvmSecurityReport(address, chain = 'bsc') {
       creatorPct,
       devStatus,
       insidersCount: 0,
-      scoreNorm: (isHoneypot || ownerCanChangeBalance) ? 100 : Math.min(100, Math.round(
+      scoreNorm: (isHoneypot || ownerCanChangeBalance || hpSiphoned > 0) ? 100 : Math.min(100, Math.round(
         sellTax * 3 + (isMintable ? 30 : 0) + (isProxy ? 25 : 0) + (hiddenOwner ? 35 : 0) + (transferPausable ? 30 : 0) + (cannotSellAll ? 30 : 0)
       )),
       risks

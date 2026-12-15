@@ -115,7 +115,8 @@ const CHAIN_META = {
 const PURGED_MINTS = new Set([
   '0xc85f17725c6aa68a873339ee07d01d020af27777', // ALM (BSC): hidden_owner + owner_change_balance
   '0x7ce4fa3ea4a79cc88d400f1e0568e79ce1cce900', // SI / Super Inu (BSC): 8.2% tax-farm + $55M wash-bot + -99.97% slow-rug
-  'RBLXDGRD64AtRamHMFVcjqne3Ar7NLWtFtYNtsrf1cE' // RBLX (SOL): tokenized RWA stock with Mint+Freeze+PermanentDelegate+Pause
+  'RBLXDGRD64AtRamHMFVcjqne3Ar7NLWtFtYNtsrf1cE', // RBLX (SOL): tokenized RWA stock with Mint+Freeze+PermanentDelegate+Pause
+  '0xef58ece0f5077714ab3a64162796b2ec532757d4' // GOAT (ETH): Uniswap v4 _keeper allowance-bypass backdoor + 1.2% pool supply bot-farm
 ]);
 
 function normalizeChain(chain) {
