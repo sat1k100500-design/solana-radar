@@ -26,6 +26,8 @@ const TP1_SHARE = 0.50;
 const TP2_X = 4.0;
 const TP2_SHARE = 0.40;
 const TP3_X = 10.0;
+const POST_TP1_TRAIL_DD = Number(process.env.PAPER_POST_TP1_TRAIL_DD || 0.40); // -40% from peak between 2x and 4x
+const POST_TP1_FLOOR_X = Number(process.env.PAPER_POST_TP1_FLOOR_X || 1.0);    // never below breakeven (1.0x)
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS paper_trades (
@@ -440,6 +442,22 @@ function processTradeTick(row, liveMcap, liveLiq = null, now = Date.now(), { not
         logs.push(`TP3 10x $${trade.symbol}: хвост продан! Итог ${fmtPnl(trade)}`);
       }
 
+      // 3b) Post-TP1 trailing stop (-40% from peak, floor 1.0x BE) active between 2x and 4x.
+      // Protects 50% remaining share against rugs/fades (87.5% of 4x+ runners stay within -40% of peak).
+      // Once TP2 (4x) locks in 90% of the trade, the 10% moonbag stays free to run to 10x.
+      if (trade.status === 'OPEN' && trade.tp1_hit && !trade.tp2_hit && trade.remaining_share > 0) {
+        const peakX = fillMcap > 0 ? Math.max(TP1_X, Number(trade.peak_mcap || fillMcap) / fillMcap) : TP1_X;
+        const trailStopX = Math.max(POST_TP1_FLOOR_X, peakX * (1 - POST_TP1_TRAIL_DD));
+        if (x <= trailStopX) {
+          const execMcap = curMcap * (1 - EXIT_SLIPPAGE);
+          executeSellLeg(trade, trade.remaining_share, execMcap, 'TRAIL_SL', now);
+          trade.status = 'CLOSED';
+          trade.closed_at = now;
+          trade.exit_reason = `Трейл -${Math.round(POST_TP1_TRAIL_DD * 100)}% (${x.toFixed(2)}x / пик ${peakX.toFixed(2)}x)`;
+          logs.push(`TRAIL_SL $${trade.symbol} @ ${fmtK(curMcap)} (${x.toFixed(2)}x от пика ${peakX.toFixed(2)}x, итог ${fmtPnl(trade)})`);
+        }
+      }
+
       // 4) Timeouts & dead-moonbag cleanup
       if (trade.status === 'OPEN') {
         if (!trade.tp1_hit && ageH >= MAX_HOLD_PRE_TP1_H) {
@@ -592,6 +610,10 @@ function enrichTradeRow(r) {
   let events = [];
   try { events = JSON.parse(r.events_json || '[]'); } catch {}
 
+  const trailStopX = (r.status === 'OPEN' && r.tp1_hit && !r.tp2_hit)
+    ? Number(Math.max(POST_TP1_FLOOR_X, Math.max(TP1_X, peakX) * (1 - POST_TP1_TRAIL_DD)).toFixed(2))
+    : null;
+
   return {
     id: r.id,
     chain: r.chain,
@@ -610,6 +632,7 @@ function enrichTradeRow(r) {
     curX,
     peakX,
     slPct: Number(r.sl_pct || 0.40),
+    trailStopX,
     betUsd: r2(r.bet_usd),
     remainingShare: remShare,
     realizedUsd: r2(r.realized_usd),

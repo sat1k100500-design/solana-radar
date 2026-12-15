@@ -13,6 +13,8 @@ const TP1_SHARE = 0.50;
 const TP2_X = 4.0;
 const TP2_SHARE = 0.40;
 const TP3_X = 10.0;
+const POST_TP1_TRAIL_DD = 0.40;
+const POST_TP1_FLOOR_X = 1.0;
 const PATH_LAG_MAX_MIN = 20;
 
 function r2(n) {
@@ -41,6 +43,7 @@ function simPathExact(row, pts, slPct) {
   let tp1 = false;
   let tp2 = false;
   let tp3 = false;
+  let peakXAfterTp1 = TP1_X;
   let exitReason = 'OPEN';
   const openedAt = Number(row.created_at);
   let lastMcap = entry;
@@ -60,8 +63,12 @@ function simPathExact(row, pts, slPct) {
     }
     if (!tp1 && x >= TP1_X) {
       tp1 = true;
+      peakXAfterTp1 = Math.max(TP1_X, x);
       realized += sellLeg(netCost, TP1_SHARE, TP1_X);
       rem = r2(rem - TP1_SHARE);
+    }
+    if (tp1 && x > peakXAfterTp1) {
+      peakXAfterTp1 = x;
     }
     if (tp1 && !tp2 && x >= TP2_X) {
       tp2 = true;
@@ -81,11 +88,14 @@ function simPathExact(row, pts, slPct) {
       exitReason = `SL -${Math.round(slPct * 100)}%`;
       break;
     }
-    if (tp1 && x <= 1.0) {
-      realized += sellLeg(netCost, rem, Math.min(x, 1.0));
-      rem = 0;
-      exitReason = 'BE после 2x';
-      break;
+    if (tp1 && !tp2) {
+      const trailStopX = Math.max(POST_TP1_FLOOR_X, peakXAfterTp1 * (1 - POST_TP1_TRAIL_DD));
+      if (x <= trailStopX) {
+        realized += sellLeg(netCost, rem, Math.max(0, x));
+        rem = 0;
+        exitReason = `Трейл -${Math.round(POST_TP1_TRAIL_DD * 100)}% (${x.toFixed(2)}x)`;
+        break;
+      }
     }
     if (!tp1 && ageH >= 72) {
       realized += sellLeg(netCost, rem, x);
@@ -138,10 +148,11 @@ function simHybrid(row, pts, slPct) {
       realized += sellLeg(netCost, rem, TP3_X);
       rem = 0;
       exitReason = 'TP3 10x*';
-    } else if (curX <= 1.0) {
-      realized += sellLeg(netCost, rem, 0.98);
+    } else if (!tp2 && curX <= Math.max(POST_TP1_FLOOR_X, peakX * (1 - POST_TP1_TRAIL_DD))) {
+      const stopX = Math.max(POST_TP1_FLOOR_X, peakX * (1 - POST_TP1_TRAIL_DD));
+      realized += sellLeg(netCost, rem, stopX);
       rem = 0;
-      exitReason = 'BE*';
+      exitReason = `Трейл -${Math.round(POST_TP1_TRAIL_DD * 100)}%*`;
     } else {
       realized += sellLeg(netCost, rem, Math.min(Math.max(curX, 0), TP3_X));
       rem = 0;

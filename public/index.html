@@ -1464,7 +1464,7 @@
       <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 8px">
         Авто-вход <b>$20</b> в момент первого появления сетапа (≤30 мин после зрелого сигнала/алерта; +2% слиппедж, 1% комиссия + $0.25 газ на своп, без добора старых сливов).
         Сетапы: <b>🧟 Воскрешение</b> (SL -30%), <b>🔥 Зрелый откат</b> (3ч+, DD 15–55%, $100–650K, SL -40%), <b>🚨 Wallet-First</b> (SL -40%), <b>🔥 BSC &lt;$250K + 2+ смарта</b> (SL -30%).
-        Лестница: <b>50% на 2x</b> → <b>40% на 4x</b> → <b>хвост 10% до 10x</b> (без БУ-стопа). Общий портфель SOL + BNB.
+        Лестница: <b>50% на 2x</b> → <b>трейл-стоп −40% от пика (пол 1.0x) до 4x</b> → <b>40% на 4x</b> → <b>хвост 10% до 10x</b>. Общий портфель SOL + BNB.
       </div>
       <div id="paper-stats"></div>
       <div id="paper-setups" style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 10px"></div>
@@ -4071,8 +4071,11 @@ function renderPaperTrader() {
     openBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px;white-space:normal">Открытых позиций пока нет — бот ждёт первый подходящий топ-сетап.</td></tr>';
   } else {
     openBody.innerHTML = openList.map((t) => {
+      const trailVal = t.tp1Hit && !t.tp2Hit
+        ? Number(t.trailStopX || Math.max(1.0, Math.max(2.0, Number(t.peakX || 2)) * 0.60)).toFixed(2)
+        : null;
       const slLabel = t.tp1Hit
-        ? '<span style="color:var(--success);font-weight:700">2x ✓</span>'
+        ? `<span style="color:var(--success);font-weight:700">2x ✓</span>${trailVal ? ` <span class="text-muted" title="Трейлинг-стоп -40% от пика (пол 1.0x)">трейл ${trailVal}x</span>` : ''}`
         : `<span class="text-muted">SL -${Math.round((t.slPct || 0.4) * 100)}%</span>`;
       const tp2Badge = t.tp2Hit ? ' <span style="color:var(--success);font-weight:700">4x ✓</span>' : ' <span class="text-muted">4x</span>';
       const remPct = Math.round(Number(t.remainingShare || 0) * 100);

@@ -797,7 +797,7 @@ function formatPaperOpenMessage(trade) {
     `💧 Liq: <b>${fmtUsd(liq)}</b> | Vol 1h: <b>${fmtUsd(vol1h)}</b>${vol5mPart}`,
     `📊 CVD: <b>${cvd.toFixed(0)}%</b> | Откат: <b>-${dd.toFixed(0)}%</b>${agePart} | 1ч: <b>${fmtPct(ch1h)}</b>`,
     smartLine,
-    `🎯 План: SL <b>-${slPct}%</b> | TP1 <b>2x (50%)</b> → TP2 <b>4x (40%)</b> → TP3 <b>10x (10%)</b>`,
+    `🎯 План: SL <b>-${slPct}%</b> | TP1 <b>2x (50%, трейл -40%)</b> → TP2 <b>4x (40%)</b> → TP3 <b>10x (10%)</b>`,
     ``,
     `CA: <code>${escapeHtml(trade.mint)}</code>`
   ].filter((l) => l !== null);
@@ -842,6 +842,7 @@ function formatPaperEventMessage(trade, ev, cashUsd = null) {
   if (evType.startsWith('TP3')) header = `🚀🚀🚀 <b>TP3 10x HIT!</b> • #${trade.id} • ${chainBadge}`;
   else if (evType.startsWith('TP2')) header = `🚀 <b>TP2 4x HIT!</b> • #${trade.id} • ${chainBadge}`;
   else if (evType.startsWith('TP1')) header = `✅ <b>TP1 2x HIT!</b> • #${trade.id} • ${chainBadge}`;
+  else if (evType === 'TRAIL_SL') header = `🛡 <b>ТРЕЙЛ-СТОП (${escapeHtml(trade.exit_reason || 'Трейл -40%')})</b> • #${trade.id} • ${chainBadge}`;
   else if (evType === 'SL') header = `🛑 <b>СТОП (${escapeHtml(trade.exit_reason || 'SL')})</b> • #${trade.id} • ${chainBadge}`;
   else if (evType === 'RUG') header = `💀 <b>RUG (нет ликвы)</b> • #${trade.id} • ${chainBadge}`;
   else header = `⏱ <b>ЗАКРЫТА (${escapeHtml(trade.exit_reason || evType)})</b> • #${trade.id} • ${chainBadge}`;
