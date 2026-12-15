@@ -149,10 +149,11 @@ function classifyPaperSetup(cand) {
     return { id: 'sol_wallet_first', label: '🚨 Wallet-First', slPct: 0.40 };
   }
 
-  // 3. Solana Mature Pullback (3h+, DD 15-55%, $100K-$650K) -> SL -40%
+  // 3. Solana Mature Pullback (3h–14d, DD 15-55%, $100K-$650K) -> SL -40%
   if (
     c === 'solana' &&
-    ageHours >= 3 &&
+    !isVeteranRevival &&
+    ageHours >= 3 && ageHours < 336 &&
     dd >= 15 && dd <= 55 &&
     mcap >= 100000 && mcap <= 650000 &&
     score >= 70 &&
@@ -212,19 +213,56 @@ function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) 
   `).get(c, mint, now - COOLDOWN_MS);
   if (recent) return null;
 
-  // Fresh-discovery guard:
-  // - If a TG alert already fired for this 72h wave, only allow entry within MAX_SIGNAL_AGE_MIN (30m) of that alert.
-  // - If the token was already a mature/high-score setup at first journal discovery, enforce MAX_SIGNAL_AGE_MIN (30m)
-  //   plus strict anti-chase (+15%) and post-spike dump protection.
-  // - If it first entered the journal immature (e.g. <3h or score <65 Mid-Cap Pulse like $WEIGHTS) and later matured
-  //   into a valid setup for the first time, allow up to MAX_MATURE_WAIT_MIN (6h) as long as it hasn't bled >15%.
+  // Historical ATH & fresh-discovery guard:
+  // - Inspect ALL prior signal_journal rows (ignoring any row inserted on this exact tick <=60s ago)
+  //   plus signals.ath_mcap so duplicate/stale waves can never mask earlier history.
+  // - Within the same 72h wave: enforce MAX_SIGNAL_AGE_MIN (30m) for already-mature / TG-alerted setups,
+  //   or MAX_MATURE_WAIT_MIN (6h) for immature (<3h / score <65) tokens maturing for the first time.
+  // - After 72h (multi-wave re-entries): leave second waves strictly to `sol_revival` (14d+ Воскрешение).
+  //   Block `sol_mature_pullback` (and `bsc_smart_early`) from re-entering prior journal waves or entering
+  //   any token down >65% from its full observed historical ATH (even if 24h OHLCV only shows a small pullback).
   try {
-    const jRow = db.prepare(`
-      SELECT score, stream_label, entry_mcap, peak_mcap, created_at, factors_json FROM signal_journal
+    let histAthMcap = Number(cand.athMcap || 0);
+    try {
+      const sigAth = db.prepare(`
+        SELECT ath_mcap FROM signals
+        WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+        LIMIT 1
+      `).get(mint, c);
+      if (sigAth && Number(sigAth.ath_mcap || 0) > histAthMcap) {
+        histAthMcap = Number(sigAth.ath_mcap);
+      }
+    } catch { /* signals table may be absent in minimal tests */ }
+
+    const allJRows = db.prepare(`
+      SELECT score, stream_label, entry_mcap, peak_mcap, max_x, created_at, factors_json FROM signal_journal
       WHERE mint = ? AND COALESCE(chain, 'solana') = ?
-      ORDER BY created_at DESC LIMIT 1
-    `).get(mint, c);
-    if (jRow && jRow.created_at) {
+      ORDER BY created_at ASC
+    `).all(mint, c);
+
+    // Exclude a brand-new row inserted milliseconds ago on this scan if checking prior history
+    const priorRows = allJRows.filter((r) => (now - Number(r.created_at || 0)) > 60_000);
+    let histMaxX = 1;
+    for (const r of priorRows) {
+      const e = Number(r.entry_mcap || 0);
+      const p = Number(r.peak_mcap || 0);
+      if (p > histAthMcap) histAthMcap = p;
+      if (e > histAthMcap) histAthMcap = e;
+      const rx = Math.max(Number(r.max_x || 1), e > 0 && p > 0 ? p / e : 1);
+      if (rx > histMaxX) histMaxX = rx;
+    }
+
+    const ddFromHistAthPct = histAthMcap > 0
+      ? Math.max(0, ((histAthMcap - entryMcap) / histAthMcap) * 100)
+      : 0;
+
+    // Non-revival pullback/early setups must never buy a token down >65% from its full observed ATH
+    if (setup.id === 'sol_mature_pullback' || setup.id === 'bsc_smart_early') {
+      if (ddFromHistAthPct > 65) return null;
+    }
+
+    if (priorRows.length > 0) {
+      const jRow = priorRows[priorRows.length - 1];
       const signalAgeMin = (now - Number(jRow.created_at)) / 60000;
       const withinSameWave = signalAgeMin >= -5 && signalAgeMin < 72 * 60;
       if (withinSameWave) {
@@ -253,6 +291,16 @@ function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) 
         } else {
           // Immature journal entry maturing into a valid setup for the first time
           if (signalAgeMin > MAX_MATURE_WAIT_MIN) return null;
+        }
+      } else if (signalAgeMin >= 72 * 60) {
+        // Multi-day re-entry after a prior journal wave:
+        // Leave second waves strictly to 14d+ Воскрешение (`sol_revival`).
+        if (setup.id === 'sol_mature_pullback' || setup.id === 'bsc_smart_early') {
+          return null;
+        }
+        // For Wallet-First, still block dead-cat bounces on tokens that already pumped 3x+ and dumped >65%
+        if (setup.id === 'sol_wallet_first' && histMaxX >= 3.0 && ddFromHistAthPct > 65) {
+          return null;
         }
       }
     }

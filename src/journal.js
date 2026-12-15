@@ -10,15 +10,17 @@ function recordSignalToJournal(sig) {
   const c = normalizeChain(sig.chain);
   const mint = normalizeAddress(sig.mint, c);
   if (PURGED_MINTS.has(mint) || PURGED_MINTS.has(String(mint).toLowerCase())) return false;
-  const cooldownCutoff = Date.now() - 48 * 3600 * 1000;
   const isFav = db.prepare("SELECT 1 FROM favorites WHERE mint = ? AND COALESCE(chain, 'solana') = ?").get(mint, c)
     ? 1
     : (sig.isFavorite ? 1 : 0);
 
+  // One canonical journal row per (chain, mint) — matches snapshot.deduplicateJournalRows()
+  // and prevents ghost duplicate rows after 48h from masking prior waves in paperTrader.
   const existing = db.prepare(`
     SELECT id, is_favorite FROM signal_journal
-    WHERE mint = ? AND COALESCE(chain, 'solana') = ? AND created_at >= ? LIMIT 1
-  `).get(mint, c, cooldownCutoff);
+    WHERE mint = ? AND COALESCE(chain, 'solana') = ?
+    ORDER BY created_at ASC LIMIT 1
+  `).get(mint, c);
 
   if (existing) {
     if (isFav && !existing.is_favorite) {
