@@ -16,7 +16,7 @@
 
 const { db, addLog } = require('./db');
 const { PURGED_MINTS, normalizeAddress, isBlacklistedMint } = require('./config');
-const { getDexTokensBatch } = require('./providers');
+const { getDexTokensBatch, getGeckoOhlcv } = require('./providers');
 const { sendSleeperWakeupAlert } = require('./telegram');
 
 const MAX_WATCH_AGE_DAYS = Number(process.env.SLEEPER_MAX_AGE_DAYS || 28);
@@ -99,6 +99,14 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_sleeper_path_call ON sleeper_path(call_id, ts);
 `);
+
+// Base verified from hourly candles of the pool (2026-12-15): the imported min_mcap had no timestamp and was often the
+// low right after migration, BEFORE the first wave (ADAM: "503K → 35.9K" while it never traded at 35K after the peak).
+for (const [col, type] of [['true_peak', 'REAL'], ['peak_at', 'INTEGER'], ['trough_after', 'REAL'], ['trough_at', 'INTEGER'], ['base_checked_at', 'INTEGER'], ['base_err', 'TEXT']]) {
+  try { db.exec(`ALTER TABLE sleeper_watch ADD COLUMN ${col} ${type}`); } catch { /* exists */ }
+}
+const BASE_TTL_MS = 2 * 3600_000;
+const MAX_BASE_CHECKS_PER_PASS = Number(process.env.SLEEPER_MAX_BASE_CHECKS || 8);
 
 let scanBusy = false;
 
@@ -243,7 +251,7 @@ function syncSleeperUniverse() {
         source: 'migration',
         createdAt: Number(r.migrated_at || now),
         peakMcap: Number(r.peak_24h || 0),
-        minMcap: Number(r.min_mcap || 0),
+        minMcap: 0, // curve_migrations.min_mcap has no time: often the post-migration low BEFORE the peak
         curMcap: Number(r.cur_mcap || 0),
         top10Pct: r.m_top10 != null ? Number(r.m_top10) : null
       })) added++;
@@ -303,7 +311,7 @@ function syncSleeperUniverse() {
         source: 'journal',
         createdAt: Number(r.created_at || now),
         peakMcap: peak,
-        minMcap: Number(r.min_mcap || 0),
+        minMcap: 0, // journal min can come before the journal peak
         curMcap: Number(r.current_mcap || 0),
         top10Pct: null
       })) added++;
@@ -356,16 +364,20 @@ function evaluateSleeperWakeup(watch, pair, now = Date.now()) {
     return { stage: 'SLEEPING', call: false, reason: 'invalid_price', metrics: { mcap, liq, vol5m, vol1h, vol6h, ch1h, ch6h, buyRatio } };
   }
 
-  const peak = Number(watch.first_wave_peak || 0);
-  const prevMin = Number(watch.min_mcap || 0);
+  // Verified base (hourly candles): the trough is measured only AFTER the first-wave peak
+  const verified = Boolean(watch.base_checked_at) && Number(watch.trough_after || 0) > 0 && Number(watch.true_peak || 0) > 0;
+  const peak = verified ? Number(watch.true_peak) : Number(watch.first_wave_peak || 0);
+  const prevMin = verified ? Number(watch.trough_after) : Number(watch.min_mcap || 0);
   const minMcap = prevMin > 0 ? Math.min(prevMin, mcap) : mcap;
-  const dumped = Boolean(watch.dumped) || (peak > 0 && minMcap > 0 && minMcap <= peak * DUMP_RATIO_MAX);
+  const dumpedNow = peak > 0 && minMcap > 0 && minMcap <= peak * DUMP_RATIO_MAX;
+  const dumped = verified ? dumpedNow : (Boolean(watch.dumped) || dumpedNow);
   const fromLowX = minMcap > 0 ? mcap / minMcap : 1;
   const ageHours = (now - Number(watch.created_at || now)) / 3600_000;
   const pairAgeHours = pair.pairCreatedAt ? (now - Number(pair.pairCreatedAt)) / 3600_000 : ageHours;
   const effAgeHours = Math.max(ageHours, pairAgeHours);
 
-  const metrics = { mcap, liq, vol5m, vol1h, vol6h, ch5m, ch1h, ch6h, buys1h, sells1h, buyRatio: r1(buyRatio), minMcap, dumped, fromLowX: r2(fromLowX), effAgeHours: r1(effAgeHours) };
+  const ch24h = Number(pair.priceChange?.h24 || 0);
+  const metrics = { mcap, liq, vol5m, vol1h, vol6h, ch5m, ch1h, ch6h, ch24h, buys1h, sells1h, buyRatio: r1(buyRatio), peak, minMcap, dumped, verified, fromLowX: r2(fromLowX), effAgeHours: r1(effAgeHours) };
 
   if (mcap < 4000 || liq < 2000) {
     return { stage: 'DEAD', call: false, reason: 'dead', metrics };
@@ -387,13 +399,60 @@ function evaluateSleeperWakeup(watch, pair, now = Date.now()) {
   const priceRising = (ch1h >= 8 || (ch6h >= 25 && ch1h >= 0)) && ch5m > -6;
   const buyPressure = totalTx1h >= 12 && buyRatio >= 50;
 
-  if (inWakeZone && notOverextended && bouncedOffLow && vol1h >= WAKE_MIN_VOL1H && vol5m >= WAKE_MIN_VOL5M && volAccel && priceRising && buyPressure) {
-    return { stage: 'CALLED', call: true, reason: 'wakeup', metrics };
-  }
+  const wakes = inWakeZone && notOverextended && bouncedOffLow && vol1h >= WAKE_MIN_VOL1H && vol5m >= WAKE_MIN_VOL5M && volAccel && priceRising && buyPressure;
 
-  // "Warming up on base" watchlist (earlier visual radar before full breakout confirmation)
-  const isWarming = mcap >= 25_000 && mcap <= 350_000 && liq >= 9_000 && fromLowX >= 1.35 && (vol1h >= 3_000 || vol6h >= 15_000) && (ch1h >= 0 || ch6h >= 15);
+  // "Warming up on base" watchlist (earlier visual radar before full breakout confirmation).
+  // Still bleeding (6h down, 24h −30% or worse) is not warming, even after a flat hour.
+  const notBleeding = ch6h >= 0 && ch1h >= -3 && ch24h >= -30;
+  const isWarming = mcap >= 25_000 && mcap <= 350_000 && liq >= 9_000 && fromLowX >= 1.35 && (vol1h >= 3_000 || vol6h >= 15_000)
+    && notBleeding && (ch1h >= 3 || ch6h >= 15);
+
+  // Nothing is called or listed on an unverified base: the caller checks the candles and evaluates again
+  if ((wakes || isWarming) && !verified) {
+    return { stage: 'SLEEPING', call: false, reason: 'needs_base_check', needsBase: true, metrics };
+  }
+  if (wakes) return { stage: 'CALLED', call: true, reason: 'wakeup', metrics };
   return { stage: isWarming ? 'WAKING' : 'SLEEPING', call: false, reason: isWarming ? 'warming' : 'sleeping', metrics };
+}
+
+/**
+ * First-wave peak and the trough AFTER it, from the pool's hourly candles (GeckoTerminal, free).
+ * Candle bodies (open/close), not wicks: on thin pools an hourly wick is often one MEV print.
+ * Prices are scaled to MCap with the live DexScreener mcap/price ratio. Cached BASE_TTL_MS; a failure is cached too.
+ * @returns the watch row with true_peak / trough_after filled, or null when the base can't be verified
+ */
+async function verifyBase(w, pair, now = Date.now()) {
+  if (w.base_checked_at && now - Number(w.base_checked_at) < BASE_TTL_MS) {
+    return Number(w.trough_after || 0) > 0 ? w : null;
+  }
+  const save = db.prepare(`UPDATE sleeper_watch SET true_peak = ?, peak_at = ?, trough_after = ?, trough_at = ?, base_checked_at = ?, base_err = ? WHERE mint = ?`);
+  const pool = pair?.pairAddress;
+  const price = Number(pair?.priceUsd || 0);
+  const mcap = Number(pair?.marketCap || pair?.fdv || 0);
+  // A failure (mostly GeckoTerminal 429) is retried after 15 min, not after the full 2h TTL
+  const fail = (err) => { save.run(null, null, null, null, now - BASE_TTL_MS + 15 * 60_000, err, w.mint); return null; };
+  if (!pool || !(price > 0) || !(mcap > 0)) return fail('no pool/price');
+  let candles = [];
+  try { candles = await getGeckoOhlcv(pool, 1, 1000, 'solana', 'hour'); } catch { /* below */ }
+  if (!Array.isArray(candles) || candles.length < 6) return fail(`candles ${candles?.length || 0}`);
+  const scale = mcap / price;
+  let pi = 0;
+  let pv = 0;
+  candles.forEach((c, i) => { const top = Math.max(Number(c[1]), Number(c[4])); if (top > pv) { pv = top; pi = i; } });
+  let tv = Infinity;
+  let ti = -1;
+  for (let i = pi + 1; i < candles.length; i++) {
+    const bot = Math.min(Number(candles[i][1]), Number(candles[i][4]));
+    if (bot < tv) { tv = bot; ti = i; }
+  }
+  const truePeak = pv * scale;
+  let trough = ti >= 0 ? tv * scale : mcap;
+  let troughAt = ti >= 0 ? Number(candles[ti][0]) * 1000 : now;
+  if (mcap < trough) { trough = mcap; troughAt = now; }
+  if (!(truePeak > 0) || !(trough > 0)) return fail('bad candles');
+  const peakAt = Number(candles[pi][0]) * 1000;
+  save.run(truePeak, peakAt, trough, troughAt, now, null, w.mint);
+  return { ...w, true_peak: truePeak, peak_at: peakAt, trough_after: trough, trough_at: troughAt, base_checked_at: now, base_err: null };
 }
 
 async function runSleeperScan({ notify = true } = {}) {
@@ -441,6 +500,15 @@ async function runSleeperScan({ notify = true } = {}) {
     let woken = 0;
     let warming = 0;
     let updatedWatch = 0;
+    let baseChecks = 0;
+    // A new low after the verified peak lowers the trough; a new high above the verified peak forces a fresh candle check
+    const updBase = db.prepare(`
+      UPDATE sleeper_watch SET
+        trough_at = CASE WHEN trough_after > 0 AND ? < trough_after THEN ? ELSE trough_at END,
+        trough_after = CASE WHEN trough_after > 0 AND ? < trough_after THEN ? ELSE trough_after END,
+        base_checked_at = CASE WHEN true_peak > 0 AND ? > true_peak THEN NULL ELSE base_checked_at END
+      WHERE mint = ?
+    `);
 
     const updWatch = db.prepare(`
       UPDATE sleeper_watch SET
@@ -491,7 +559,12 @@ async function runSleeperScan({ notify = true } = {}) {
         continue;
       }
       updatedWatch++;
-      const evalRes = evaluateSleeperWakeup(w, pair, now);
+      let evalRes = evaluateSleeperWakeup(w, pair, now);
+      if (evalRes.needsBase && baseChecks < MAX_BASE_CHECKS_PER_PASS) {
+        if (!(w.base_checked_at && now - Number(w.base_checked_at) < BASE_TTL_MS)) baseChecks++;
+        const verifiedRow = await verifyBase(w, pair, now);
+        if (verifiedRow) evalRes = evaluateSleeperWakeup(verifiedRow, pair, now);
+      }
       const m = evalRes.metrics || {};
       const sym = String(pair.baseToken?.symbol || w.symbol || 'TOKEN').slice(0, 24);
       const ch24h = Number(pair.priceChange?.h24 || 0);
@@ -505,7 +578,7 @@ async function runSleeperScan({ notify = true } = {}) {
           sym,
           w.source,
           now,
-          Number(w.first_wave_peak || 0),
+          Number(m.peak || w.first_wave_peak || 0),
           Number(m.minMcap || 0),
           Number(m.fromLowX || 1),
           Number(m.mcap || 0),
@@ -526,7 +599,7 @@ async function runSleeperScan({ notify = true } = {}) {
         woken++;
         addLog(
           'sleeper',
-          `🌱 Пробуждение $${sym} @ $${(m.mcap / 1000).toFixed(1)}K (1-я волна $${(w.first_wave_peak / 1000).toFixed(0)}K → дно $${(m.minMcap / 1000).toFixed(1)}K, ${m.fromLowX}x от дна, Vol1h $${(m.vol1h / 1000).toFixed(1)}K)`,
+          `🌱 Пробуждение $${sym} @ $${(m.mcap / 1000).toFixed(1)}K (1-я волна $${(Number(m.peak || w.first_wave_peak) / 1000).toFixed(0)}K → дно $${(m.minMcap / 1000).toFixed(1)}K, ${m.fromLowX}x от дна, Vol1h $${(m.vol1h / 1000).toFixed(1)}K)`,
           'info'
         );
 
@@ -536,7 +609,7 @@ async function runSleeperScan({ notify = true } = {}) {
             mint: w.mint,
             symbol: sym,
             source: w.source,
-            firstWavePeak: Number(w.first_wave_peak || 0),
+            firstWavePeak: Number(m.peak || w.first_wave_peak || 0),
             troughMcap: Number(m.minMcap || 0),
             fromLowX: Number(m.fromLowX || 1),
             entryMcap: Number(m.mcap || 0),
@@ -579,6 +652,10 @@ async function runSleeperScan({ notify = true } = {}) {
         now,
         w.mint
       );
+      if (Number(m.mcap) > 0 && evalRes.reason !== 'invalid_price') {
+        const mc = Number(m.mcap);
+        updBase.run(mc, now, mc, mc, mc, w.mint);
+      }
     }
 
     // Update outcomes & path for all open sleeper_calls
@@ -650,10 +727,10 @@ function getSleeperSnapshot() {
   const rugs = calls.filter((c) => String(c.verdict || '').includes('RUG')).length;
 
   const wakingRows = db.prepare(`
-    SELECT mint, symbol, source, created_at, first_wave_peak, min_mcap,
-           last_mcap, last_liq, last_vol1h, last_vol6h, last_ch1h, last_ch6h, last_buy_ratio, last_checked_at
+    SELECT mint, symbol, source, created_at, COALESCE(true_peak, first_wave_peak) AS first_wave_peak, COALESCE(trough_after, min_mcap) AS min_mcap,
+           peak_at, trough_at, last_mcap, last_liq, last_vol1h, last_vol6h, last_ch1h, last_ch6h, last_buy_ratio, last_checked_at
     FROM sleeper_watch
-    WHERE stage = 'WAKING' AND dumped = 1 AND last_mcap >= 25000
+    WHERE stage = 'WAKING' AND dumped = 1 AND last_mcap >= 25000 AND trough_after > 0
     ORDER BY last_vol1h DESC
     LIMIT 20
   `).all();
@@ -703,6 +780,8 @@ function getSleeperSnapshot() {
       createdAt: w.created_at,
       firstWavePeak: Math.round(w.first_wave_peak || 0),
       minMcap: Math.round(w.min_mcap || 0),
+      peakAt: w.peak_at,
+      troughAt: w.trough_at,
       mcap: Math.round(w.last_mcap || 0),
       fromLowX: w.min_mcap > 0 ? r2(w.last_mcap / w.min_mcap) : 1,
       liq: Math.round(w.last_liq || 0),

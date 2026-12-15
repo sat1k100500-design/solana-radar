@@ -294,14 +294,14 @@ async function getGeckoSolanaPools() {
   return getGeckoPools('solana');
 }
 
-async function getGeckoOhlcv(poolAddress, aggregate = 15, limit = 96, chain = 'solana') {
+async function getGeckoOhlcv(poolAddress, aggregate = 15, limit = 96, chain = 'solana', timeframe = 'minute') {
   if (!poolAddress) return [];
   const c = normalizeChain(chain);
   const net = CHAIN_META[c]?.geckoNetwork || c;
   const pAddr = normalizeAddress(poolAddress, c);
-  return cached(`gecko:ohlcv:${c}:${pAddr}:${aggregate}:${limit}`, 180_000, async () => {
+  return cached(`gecko:ohlcv:${c}:${pAddr}:${timeframe}:${aggregate}:${limit}`, 180_000, async () => {
     try {
-      const url = `https://api.geckoterminal.com/api/v2/networks/${net}/pools/${pAddr}/ohlcv/minute?aggregate=${aggregate}&limit=${limit}`;
+      const url = `https://api.geckoterminal.com/api/v2/networks/${net}/pools/${pAddr}/ohlcv/${timeframe}?aggregate=${aggregate}&limit=${limit}`;
       const res = await geckoLimiter.schedule(() => fetchJson(url));
       const list = res?.data?.attributes?.ohlcv_list || [];
       return [...list].sort((a, b) => a[0] - b[0]);
