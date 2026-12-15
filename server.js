@@ -82,6 +82,8 @@ const server = http.createServer(async (req, res) => {
       const logs = getLogs(50);
       let paper = null;
       try { paper = getPaperSnapshot({ forceInclude: true }); } catch {}
+      let sleepers = null;
+      try { sleepers = require('./src/sleeperRadar').getSleeperSnapshot(); } catch {}
       let setupAnalytics = null;
       try { setupAnalytics = getSetupAnalytics(); } catch {}
 
@@ -92,6 +94,7 @@ const server = http.createServer(async (req, res) => {
         walletJobRunning: Boolean(walletJobRunningByChain[chain]),
         journal,
         paper,
+        sleepers,
         setupAnalytics,
         settings,
         logs,

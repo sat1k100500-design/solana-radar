@@ -1090,6 +1090,10 @@ async function checkSingleToken(rawInput, preferredChain = 'solana') {
     signal = { ...row, ...payload, chain: c, payload_json: undefined };
   }
 
+  if (c === 'solana' && signal) {
+    try { require('./sleeperRadar').registerSleeperCandidate(signal); } catch {}
+  }
+
   addLog('scanner', `[${meta.label}] Ручная проверка $${res.symbol} (${res.mint.slice(0, 6)}..): Score ${res.score}/100 (${res.status})`);
   return signal;
 }

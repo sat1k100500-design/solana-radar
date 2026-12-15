@@ -59,6 +59,19 @@ function buildFullSnapshot() {
     try { paper = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.paper || null; } catch {}
   }
 
+  // Sleeper / Re-Accumulation Radar (PC runner only) — pre-trend base wakeups
+  let sleepers = null;
+  try {
+    const computedSleepers = require('./sleeperRadar').getSleeperSnapshot();
+    if (computedSleepers && (process.env.RADAR_RUNNER === 'local' || Number(computedSleepers.watchTotal || 0) > 0)) {
+      sleepers = computedSleepers;
+    } else {
+      sleepers = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.sleepers || computedSleepers || null;
+    }
+  } catch {
+    try { sleepers = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.sleepers || null; } catch {}
+  }
+
   // Live setup analytics (WR, R:R, PF, EV, PnL, age buckets) — uses full journal_path on PC runner
   let setupAnalytics = null;
   try {
@@ -88,6 +101,7 @@ function buildFullSnapshot() {
     walletJobRunning: false,
     journal: sol.journal,
     paper,
+    sleepers,
     setupAnalytics,
     settings: {
       ...s,

@@ -934,6 +934,56 @@ async function sendPaperEventAlert(trade, ev, cashUsd = null) {
   return res;
 }
 
+function formatSleeperWakeupMessage(call) {
+  const sym = escapeHtml(call.symbol || 'TOKEN');
+  const srcLabel = call.source === 'manual' ? 'ручной список' : call.source === 'migration' ? 'миграция PumpSwap' : 'радар';
+  const ageTxt = call.ageHours >= 48 ? `${Math.round(call.ageHours / 24)}д` : `${Math.round(call.ageHours || 0)}ч`;
+  const lines = [
+    `🌱 <b>ПРОБУЖДЕНИЕ СПЯЩЕГО • 🟣 SOL</b>`,
+    `<b>$${sym}</b> <i>(${srcLabel} • ${ageTxt})</i>`,
+    ``,
+    `📉 1-я волна: <b>${fmtUsd(call.firstWavePeak)}</b> → дно: <b>${fmtUsd(call.troughMcap)}</b>`,
+    `🚀 Сейчас: <b>${fmtUsd(call.entryMcap)}</b> (<b>${Number(call.fromLowX || 1).toFixed(1)}x</b> от дна) | Liq: <b>${fmtUsd(call.liq)}</b>`,
+    `📈 Vol 1h: <b>${fmtUsd(call.vol1h)}</b> (5м: ${fmtUsd(call.vol5m)}) | 1ч: <b>${fmtPct(call.ch1h)}</b>`,
+    `🟢 Покупки 1ч: <b>${Number(call.buyRatio || 50).toFixed(0)}%</b> (${call.buys1h || 0}B / ${call.sells1h || 0}S)`,
+    `🧪 <i>До трендов • сбор статистики (без авто-входа)</i>`,
+    ``,
+    `CA: <code>${escapeHtml(call.mint)}</code>`
+  ];
+  const links = buildTokenLinks(call.mint, 'solana');
+  const keyboard = {
+    inline_keyboard: [
+      [
+        { text: '⚡ GMGN', url: links.gmgn },
+        { text: '📈 DexScreener', url: links.dex }
+      ]
+    ]
+  };
+  return { text: lines.join('\n'), keyboard };
+}
+
+async function sendSleeperWakeupAlert(call) {
+  if (process.env.TG_SLEEPERS === '0') return { skipped: true, reason: 'disabled' };
+  const cfg = getTgConfig();
+  if (!cfg.enabled) return { skipped: true, reason: 'not_configured' };
+
+  const key = `sleeper:${call.mint}`;
+  const prev = getAlertRecord(key);
+  if (prev && Date.now() - Number(prev.sent_at || 0) < 48 * 3600 * 1000) {
+    return { skipped: true, reason: 'cooldown' };
+  }
+
+  const { text, keyboard } = formatSleeperWakeupMessage(call);
+  const res = await sendTelegramMessage(text, keyboard);
+  if (res.ok) {
+    markAlertSent(key, Date.now());
+    try { addLog('telegram', `[SLEEPER TG] 🌱 $${call.symbol} @ ${fmtUsd(call.entryMcap)}`, 'info'); } catch {}
+  } else {
+    console.error(`[tg] Failed to send sleeper alert $${call.symbol}:`, res.reason);
+  }
+  return res;
+}
+
 module.exports = {
   getTgConfig,
   getTgMode,
@@ -944,6 +994,8 @@ module.exports = {
   formatPaperEventMessage,
   sendPaperOpenAlert,
   sendPaperEventAlert,
+  formatSleeperWakeupMessage,
+  sendSleeperWakeupAlert,
   exportTgAlertKeys,
   hydrateTgAlertKeys
 };

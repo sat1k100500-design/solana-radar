@@ -1502,6 +1502,52 @@
       </div>
     </div>
 
+    <div class="panel" id="sleeper-panel">
+      <div class="panel-header">
+        <div class="panel-title">🌱 Спящие (разворот со дна до трендов • SOL)</div>
+        <div class="mono text-muted" id="sleeper-meta" style="font-size:11px"></div>
+      </div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 8px">
+        Авто-база из всех чистых миграций <b>PumpSwap</b> + токенов из <b>радара / ручных проверок</b> (1-я волна <b>≥$50K</b> → слив <b>≥55%</b> → отдых <b>16ч+</b>).
+        Ловит раннее пробуждение на <b>$40K–$300K</b> (отскок <b>≥1.7x</b> от дна, ускорение объёма, <b>Vol1h ≥$8K</b>, покупки <b>≥50%</b>) <b>до</b> попадания в тренды DexScreener.
+      </div>
+      <div id="sleeper-stats"></div>
+      <div style="font-size:12px;font-weight:700;margin:6px 0 4px">Пойманные пробуждения (трекинг 96ч)</div>
+      <div class="tbl-wrap" style="margin-bottom:10px">
+        <table>
+          <thead>
+            <tr>
+              <th>Токен</th>
+              <th>1-я волна → Дно</th>
+              <th>Вход → Сейчас</th>
+              <th>Пик X / DD</th>
+              <th>Объём / Покупки</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody id="sleeper-calls-tbody"></tbody>
+        </table>
+      </div>
+      <details id="sleeper-warming-wrap">
+        <summary style="cursor:pointer;font-size:12px;font-weight:700;margin:4px 0">🔥 Нагреваются на базе <span class="mono text-muted" id="sleeper-warming-cnt" style="font-weight:400">(0)</span></summary>
+        <div class="tbl-wrap" style="margin-top:6px">
+          <table>
+            <thead>
+              <tr>
+                <th>Токен</th>
+                <th>1-я волна → Дно</th>
+                <th>Сейчас (от дна)</th>
+                <th>Liq / Vol 1h</th>
+                <th>1ч / 6ч</th>
+                <th>Покупки</th>
+              </tr>
+            </thead>
+            <tbody id="sleeper-warming-tbody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+
     <div class="panel" id="setup-analytics-panel">
       <div class="panel-header">
         <div class="panel-title">📊 Аналитика сетапов (WR • R:R • PF • EV)</div>
@@ -2082,6 +2128,7 @@ const BSTORE = (() => {
     settings: { ...DEFAULT_CFG },
     logs: [],
     paper: null,
+    sleepers: null,
     setupAnalytics: null,
     chains: { solana: emptyChainStore(), bsc: emptyChainStore(), eth: emptyChainStore() }
   };
@@ -2126,6 +2173,7 @@ const BSTORE = (() => {
       hydrateChainSlice(base.chains.solana, sn, sn.snapshotAt, 'solana');
     }
     if (sn.paper) base.paper = sn.paper;
+    if (sn.sleepers) base.sleepers = sn.sleepers;
     if (sn.setupAnalytics) base.setupAnalytics = sn.setupAnalytics;
     if (sn.logs?.length && !base.logs.length) base.logs = sn.logs;
     if (sn.settings) base.settings = { ...DEFAULT_CFG, ...sn.settings };
@@ -3294,6 +3342,7 @@ function buildBrowserState(chain = activeChain) {
     curve: cs.curve || null,
     walletHunt: cs.walletHunt || null,
     paper: BSTORE.paper || null,
+    sleepers: BSTORE.sleepers || null,
     setupAnalytics: BSTORE.setupAnalytics || null,
     settings: BSTORE.settings,
     logs: BSTORE.logs
@@ -4105,6 +4154,87 @@ function renderPaperTrader() {
   }
 }
 
+function renderSleeperRadar() {
+  const metaEl = document.getElementById('sleeper-meta');
+  const statsEl = document.getElementById('sleeper-stats');
+  const callsBody = document.getElementById('sleeper-calls-tbody');
+  const warmBody = document.getElementById('sleeper-warming-tbody');
+  const warmCnt = document.getElementById('sleeper-warming-cnt');
+  if (!statsEl || !callsBody) return;
+
+  const s = STATE?.sleepers;
+  if (!s) {
+    if (metaEl) metaEl.textContent = 'ожидание первого прогона ПК-раннера';
+    statsEl.innerHTML = '';
+    callsBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:12px;white-space:normal">Сканер спящих активируется на ближайшем цикле ПК-раннера (~6 мин).</td></tr>';
+    if (warmBody) warmBody.innerHTML = '';
+    if (warmCnt) warmCnt.textContent = '(0)';
+    return;
+  }
+
+  const st = s.stats || {};
+  if (metaEl) {
+    metaEl.textContent = `В базе ${s.watchTotal || 0} • После слива ${s.watchDumped || 0} • Обновлено ${ago(s.updatedAt)}`;
+  }
+
+  const kpis = [
+    ['В базе спящих', `${s.watchTotal || 0}`],
+    ['После слива -55%+', `${s.watchDumped || 0}`],
+    ['Нагреваются', `<span style="color:var(--warning)">${s.watchWaking || 0}</span>`],
+    ['Поймано', `${st.total || 0}`],
+    ['Дали 2x+', `<span style="color:var(--success)">${st.hit2x || 0}</span> <span class="text-muted" style="font-size:11px">(${st.hit2xPct || 0}%)</span>`],
+    ['Дали 3x+', `<span style="color:var(--success)">${st.hit3x || 0}</span> <span class="text-muted" style="font-size:11px">(${st.hit3xPct || 0}%)</span>`],
+    ['Раги', `<span style="color:var(--danger)">${st.rugs || 0}</span> <span class="text-muted" style="font-size:11px">(${st.rugPct || 0}%)</span>`]
+  ];
+  statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:8px;padding:2px 0 8px">' + kpis.map(([k, val]) =>
+    `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:7px 9px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:13px">${val}</div></div>`
+  ).join('') + '</div>';
+
+  const mkLinks = (mint, sym, sub) => {
+    const gmgn = `https://gmgn.ai/sol/token/${encodeURIComponent(mint || '')}`;
+    const dex = `https://dexscreener.com/solana/${encodeURIComponent(mint || '')}`;
+    return `<div>🟣 <a href="${gmgn}" target="_blank" rel="noopener" style="font-weight:700">$${escapeHtml(sym)}</a> <a href="${dex}" target="_blank" rel="noopener" class="text-muted" style="font-size:10px;margin-left:3px">DEX</a></div><div class="mono text-muted" style="font-size:10px">${sub}</div>`;
+  };
+
+  const calls = s.calls || [];
+  if (!calls.length) {
+    callsBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:12px;white-space:normal">Пока нет пойманных пробуждений — сканер проверяет спящую базу каждые 6 минут.</td></tr>';
+  } else {
+    callsBody.innerHTML = calls.map((c) => {
+      const srcTxt = c.source === 'manual' ? 'ручн.' : c.source === 'migration' ? 'мигр.' : 'радар';
+      const vColor = String(c.verdict || '').includes('RUG') ? 'var(--danger)' : Number(c.maxX || 0) >= 2 ? 'var(--success)' : 'var(--fg-muted)';
+      return `<tr>
+        <td>${mkLinks(c.mint, c.symbol, `${ago(c.calledAt)} • ${srcTxt}`)}</td>
+        <td class="mono" style="font-size:11px">${fmtUsd(c.firstWavePeak)} → ${fmtUsd(c.troughMcap)}<div class="text-muted" style="font-size:10px">${Number(c.fromLowX || 1).toFixed(1)}x от дна</div></td>
+        <td class="mono" style="font-size:11px">${fmtUsd(c.entryMcap)} → <b>${fmtUsd(c.curMcap)}</b><div class="text-muted" style="font-size:10px">сейчас ${Number(c.curX || 1).toFixed(2)}x</div></td>
+        <td class="mono"><b style="color:${Number(c.maxX || 1) >= 2 ? 'var(--success)' : 'inherit'}">${Number(c.maxX || 1).toFixed(2)}x</b><div class="text-muted" style="font-size:10px">DD ${Number(c.maxDdPct || 0).toFixed(0)}%</div></td>
+        <td class="mono" style="font-size:11px">${fmtUsd(c.entryVol1h)}<div class="text-muted" style="font-size:10px">покупки ${Number(c.entryBuyRatio || 50).toFixed(0)}% • 1ч ${c.entryCh1h >= 0 ? '+' : ''}${Number(c.entryCh1h || 0).toFixed(0)}%</div></td>
+        <td class="mono" style="font-size:11px;font-weight:700;color:${vColor}">${escapeHtml(c.verdict || 'ACTIVE')}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  const warming = s.warming || [];
+  if (warmCnt) warmCnt.textContent = `(${warming.length})`;
+  if (warmBody) {
+    if (!warming.length) {
+      warmBody.innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:10px;white-space:normal">Сейчас нет спящих токенов на раннем разогреве.</td></tr>';
+    } else {
+      warmBody.innerHTML = warming.map((w) => {
+        const srcTxt = w.source === 'manual' ? 'ручн.' : w.source === 'migration' ? 'мигр.' : 'радар';
+        return `<tr>
+          <td>${mkLinks(w.mint, w.symbol, `${srcTxt} • ${ago(w.createdAt)}`)}</td>
+          <td class="mono" style="font-size:11px">${fmtUsd(w.firstWavePeak)} → ${fmtUsd(w.minMcap)}</td>
+          <td class="mono" style="font-size:11px"><b>${fmtUsd(w.mcap)}</b> <span class="text-muted">(${Number(w.fromLowX || 1).toFixed(1)}x)</span></td>
+          <td class="mono" style="font-size:11px">${fmtUsd(w.liq)} / ${fmtUsd(w.vol1h)}</td>
+          <td class="mono" style="font-size:11px"><span style="color:${w.ch1h >= 0 ? 'var(--success)' : 'var(--danger)'}">${w.ch1h >= 0 ? '+' : ''}${Number(w.ch1h || 0).toFixed(0)}%</span> / ${w.ch6h >= 0 ? '+' : ''}${Number(w.ch6h || 0).toFixed(0)}%</td>
+          <td class="mono" style="font-size:11px">${Number(w.buyRatio || 50).toFixed(0)}%</td>
+        </tr>`;
+      }).join('');
+    }
+  }
+}
+
 function renderSetupAnalytics() {
   const metaEl = document.getElementById('sa-meta');
   const kpisEl = document.getElementById('sa-kpis');
@@ -4288,6 +4418,7 @@ function renderSetupAnalytics() {
 
 function renderJournal() {
   try { renderPaperTrader(); } catch (e) { console.error('renderPaperTrader:', e); }
+  try { renderSleeperRadar(); } catch (e) { console.error('renderSleeperRadar:', e); }
   try { renderSetupAnalytics(); } catch (e) { console.error('renderSetupAnalytics:', e); }
   const meta = CHAIN_CFG[activeChain];
   const j = STATE.journal || { total: 0, hit2xPct: 0, hit3xPct: 0, rugCount: 0, rugPct: 0, streamStats: [], factorStats: [], entries: [], favoriteMints: [] };
@@ -5220,6 +5351,9 @@ async function syncRemoteSnapshot(silent = true, force = false) {
     }
     if (snap.paper && Number(snap.paper.updatedAt || 0) >= Number(BSTORE.paper?.updatedAt || 0)) {
       BSTORE.paper = snap.paper;
+    }
+    if (snap.sleepers && Number(snap.sleepers.updatedAt || 0) >= Number(BSTORE.sleepers?.updatedAt || 0)) {
+      BSTORE.sleepers = snap.sleepers;
     }
     if (snap.setupAnalytics && Number(snap.setupAnalytics.updatedAt || 0) >= Number(BSTORE.setupAnalytics?.updatedAt || 0)) {
       BSTORE.setupAnalytics = snap.setupAnalytics;

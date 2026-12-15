@@ -41,9 +41,11 @@ const { getDexHealth } = require('./providers');
 const { recordJournalPaths } = require('./journalPath');
 const { recordJournalBundles } = require('./journalBundle');
 const { startPaperMonitor, updatePaperPositions, purgeInvalidPaperTrades } = require('./paperTrader');
+const { runSleeperScan } = require('./sleeperRadar');
 
 const FAST_SEC = Number(process.env.RUNNER_FAST_SEC || 120);
 const SLOW_MIN = Number(process.env.RUNNER_SLOW_MIN || 12);
+const SLEEPER_MIN = Number(process.env.RUNNER_SLEEPER_MIN || 6);
 const NO_PUSH = process.env.RUNNER_NO_PUSH === '1';
 const EXIT_CODE_UPDATED = 75;
 const DEX_YIELD_MIN = Number(process.env.RUNNER_DEX_YIELD_MIN || 10);
@@ -124,6 +126,7 @@ async function main() {
 
   let cycle = 0;
   let lastSlow = 0;
+  let lastSleeper = 0;
   let yielding = false; // Dexscreener blocks this PC → stop publishing so the GitHub Actions fallback takes over
   for (;;) {
     const t0 = Date.now();
@@ -141,6 +144,12 @@ async function main() {
       await step('telegram bsc', () => dispatchTelegramAlerts({}));
     }
     await step('journal bundle', () => recordJournalBundles());
+
+    // ---- SLEEPER RADAR: pre-trend re-accumulation wakeups (~every 6 min) ----
+    if (process.env.RUNNER_SLEEPERS !== '0' && Date.now() - lastSleeper >= SLEEPER_MIN * 60_000) {
+      lastSleeper = Date.now();
+      await step('sleepers sol', () => runSleeperScan({ notify: true }));
+    }
 
     const dex = getDexHealth();
     if (!yielding && dex.down && Date.now() - dex.okAt > DEX_YIELD_MIN * 60_000) {
