@@ -366,7 +366,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
   if (c === 'solana' || c === 'eth') {
     const revivalMinVol1h = c === 'eth' ? 4000 : 12000;
     const hasRevivalMomentum = structure.isStaircase
-      || Number(structure.volWakeupRatio || 0) >= 0.85
+      || Number(structure.volWakeupRatio || 0) >= 1.35
       || (volSpike24h >= 2.0 && vol1h >= revivalMinVol1h);
     isVeteranRevival = ageHours >= 14 * 24
       && mcap >= 100000 && mcap <= 850000

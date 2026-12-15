@@ -294,8 +294,11 @@ function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) 
         }
       } else if (signalAgeMin >= 72 * 60) {
         // Multi-day re-entry after a prior journal wave:
-        // Leave second waves strictly to 14d+ Воскрешение (`sol_revival`).
+        // Leave second waves strictly to 14d+ Воскрешение (`sol_revival`) AFTER real dormancy (>=14d since prior wave).
         if (setup.id === 'sol_mature_pullback' || setup.id === 'bsc_smart_early') {
+          return null;
+        }
+        if (setup.id === 'sol_revival' && signalAgeMin < 14 * 24 * 60) {
           return null;
         }
         // For Wallet-First, still block dead-cat bounces on tokens that already pumped 3x+ and dumped >65%
