@@ -859,6 +859,16 @@ function formatPaperEventMessage(trade, ev, cashUsd = null) {
     lines.push(`Продано <b>${soldPct}%</b> → <b>+$${Number(ev?.usd || 0).toFixed(2)}</b> (осталось <b>${remPct}%</b>)`);
     lines.push(`Вход: <b>${fmtUsd(entryMcap)}</b> → Сейчас: <b>${fmtUsd(curMcap)}</b> (<b>${xCur.toFixed(2)}x</b>)`);
     lines.push(`Зафиксировано: <b>$${realized.toFixed(2)}</b> | В позиции: <b>~$${markVal.toFixed(2)}</b>`);
+    if (evType.startsWith('TP1') && !trade.tp2_hit) {
+      const trailDd = Number(process.env.PAPER_POST_TP1_TRAIL_DD || 0.40);
+      const trailFloorX = Number(process.env.PAPER_POST_TP1_FLOOR_X || 1.0);
+      const peakX = fillMcap > 0 ? Math.max(2.0, peakMcap / fillMcap) : 2.0;
+      const trailStopX = Math.max(trailFloorX, peakX * (1 - trailDd));
+      const trailMcap = fillMcap * trailStopX;
+      lines.push(`🛡 Трейл-стоп: <b>${trailStopX.toFixed(2)}x</b> (<b>${fmtUsd(trailMcap)}</b>, -${Math.round(trailDd * 100)}% от пика, пол ${trailFloorX.toFixed(1)}x)`);
+    } else if (evType.startsWith('TP2')) {
+      lines.push(`🌙 Хвост <b>${remPct}%</b> оставлен свободным до <b>10x</b> (без трейл-стопа)`);
+    }
     lines.push(`💼 PnL по сделке: <b>${pnlStr}</b>`);
   } else {
     lines.push(`Вход: <b>${fmtUsd(entryMcap)}</b> → Выход: <b>${fmtUsd(curMcap)}</b> (пик: <b>${fmtUsd(peakMcap)}</b>)`);
