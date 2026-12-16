@@ -665,6 +665,8 @@ async function pollMigrations() {
     db.prepare('DELETE FROM curve_migrations WHERE migrated_at < ?').run(now - 14 * 86400_000);
     db.prepare('DELETE FROM early_funder_hits WHERE seen_at < ?').run(now - 30 * 86400_000);
     db.prepare('UPDATE curve_migrations SET done = 1 WHERE done = 0 AND migrated_at < ?').run(now - 24 * 3600_000);
+    // Profile flags (hot theme / junk / early dump) — statistics only; also backfills older rows a batch at a time
+    try { require('./migrationFlags').backfillFlags(200); } catch { /* stats only */ }
     const rows = db.prepare('SELECT * FROM curve_migrations WHERE done = 0 ORDER BY migrated_at DESC LIMIT 400').all();
     const due = rows.filter((r) => {
       const age = now - r.migrated_at;
@@ -722,6 +724,9 @@ async function pollMigrations() {
       u.peak_24h = Math.max(Number(r.peak_24h || 0), Number(u.peak_6h || 0), mcap);
       if (mcap > prevPeak) u.peak_at = now;
       u.min_mcap = Number(r.min_mcap || 0) > 0 ? Math.min(Number(r.min_mcap), mcap || Infinity) : mcap;
+      if (u.m_checked_at && !u.invalid) {
+        try { Object.assign(u, require('./migrationFlags').computeFlags({ ...r, ...u })); } catch { /* stats only */ }
+      }
       const keys = Object.keys(u);
       db.prepare(`UPDATE curve_migrations SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE mint = ?`).run(...keys.map((k) => u[k]), r.mint);
     }
@@ -750,8 +755,11 @@ function getMigrationSnapshot(now) {
   const n = matured.length;
   const pct = (f) => (n ? Math.round((matured.filter(f).length / n) * 100) : 0);
   const recent = db.prepare('SELECT * FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NULL AND m_checked_at IS NOT NULL ORDER BY COALESCE(peak_24h, 0) DESC LIMIT 40').all(now - 24 * 3600_000);
+  let profile = null;
+  try { profile = require('./migrationFlags').getFlagsSnapshot(now); } catch { /* stats only */ }
   return {
     coverage,
+    profile,
     stats: {
       last24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NULL').get(now - 24 * 3600_000).c,
       excluded24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NOT NULL').get(now - 24 * 3600_000).c,

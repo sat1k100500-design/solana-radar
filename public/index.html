@@ -610,6 +610,18 @@
   .panel-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
   .panel-title { font-size: 15px; font-weight: 600; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
+  /* Collapsible panels + per-tab section nav (2026-12-16: tabs had too many panels at once) */
+  .sec-nav { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .sec-nav::-webkit-scrollbar { display: none; }
+  .sec-chip { appearance: none; flex: 0 0 auto; border: 1px solid var(--border); background: var(--seg-bg); color: var(--fg-muted); border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+  .sec-chip.open { color: var(--primary); border-color: var(--primary); }
+  .sec-chip.ghost { background: transparent; }
+  .panel.collapsible > .panel-header { cursor: pointer; user-select: none; -webkit-user-select: none; }
+  .panel-chev { margin-left: auto; color: var(--fg-muted); font-size: 12px; transition: transform .2s ease; padding-left: 6px; }
+  .panel.collapsed .panel-chev { transform: rotate(-90deg); }
+  .panel.collapsed { gap: 0; }
+  .panel.collapsed > :not(.panel-header) { display: none !important; }
+
   .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .pill-btn {
     appearance: none;
@@ -1679,6 +1691,25 @@
       </div>
       <div id="curve-stats"></div>
       <details style="margin-top:6px"><summary class="text-muted" style="cursor:pointer;font-size:12px">Параметры фильтра</summary><div id="curve-params" style="font-size:12px;line-height:1.6;padding-top:6px"></div></details>
+    </div>
+    <div class="panel" id="mig-profile-panel">
+      <div class="panel-header"><div class="panel-title">🧭 Профиль миграции — горячие темы и мусор</div></div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Признаки из исследования 2 610 миграций (9–15 дек). <b>Горячая тема</b> — в названии есть слово из токена, который уже сделал 5x+ за последние 48 ч (его пик был раньше этой миграции). <b>Мусор</b> — на кривой покупок &lt;55% или средняя сделка &lt;$3 (боты), дев купил 0.01–0.5 SOL, −90% в первые 5 мин, серийный дев (20+ запусков за 3 дня), uxento. <b>Слил</b> — через ~2 мин после миграции уже ниже 0.8x. «Реальный вход» — X от цены на первой проверке (~2 мин). «Вперёд» — только миграции после исследования: честная проверка. Только статистика, без Telegram.</div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Группа</th><th>Миграций</th><th>5x / 10x</th><th>Реальный вход 3x / 5x</th><th>Вперёд: n • 5x • вход 3x</th></tr></thead>
+          <tbody id="mig-profile-table"></tbody>
+        </table>
+      </div>
+      <details id="mig-profile-recent-wrap">
+        <summary style="cursor:pointer;font-size:12px;font-weight:700;margin:4px 0">Миграции за 6 часов <span class="mono text-muted" id="mig-profile-recent-cnt" style="font-weight:400"></span></summary>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Токен</th><th>Миграция</th><th>Профиль</th><th>Кривая: покупок / сделка</th><th>Пик → X</th><th>Сейчас</th></tr></thead>
+            <tbody id="mig-profile-recent"></tbody>
+          </table>
+        </div>
+      </details>
     </div>
     <div class="panel">
       <div class="panel-header"><div class="panel-title">🏆 Топ-10 наших находок</div></div>
@@ -3586,6 +3617,84 @@ function renderAll() {
   renderCurve();
   renderSettingsAndLogs();
   renderObsidianBento();
+  refreshSectionNav();
+}
+
+// ---- Collapsible panels + section nav (per viewer, remembered in localStorage) ----
+const SEC_SHORT = [
+  ['Воронка автопоиска', 'Воронка'], ['Охота на смартов', 'Охота на смартов'], ['Добавить кошелек', 'Добавить кошелёк'], ['База отслеживаемых', 'База кошельков'],
+  ['Бумажный трейд', 'Бумажный трейд'], ['Спящие', 'Спящие'], ['Аналитика сетапов', 'Аналитика сетапов'], ['Какие факторы', 'Факторы'], ['По потокам', 'Потоки'], ['История всех', 'История'],
+  ['BNB: flap.sh', 'Обзор BNB'], ['Мгновенные миграции BNB', 'Мгновенные'], ['Все миграции за 24ч', 'Миграции 24ч'],
+  ['До миграции', 'Сигналы: сводка'], ['Профиль миграции', 'Профиль миграции'], ['Топ-10', 'Топ-10'], ['Мгновенные миграции', 'Мгновенные'], ['Фандеры', 'Фандеры'], ['Сигналы и результат', 'Сигналы'], ['Сейчас на кривой', 'На кривой'],
+  ['Параметры фильтрации', 'Параметры'], ['Живой лог', 'Лог']
+];
+let SEC_STATE = {};
+try { SEC_STATE = JSON.parse(localStorage.getItem('sr.panels') || '{}') || {}; } catch { SEC_STATE = {}; }
+function secSave() { try { localStorage.setItem('sr.panels', JSON.stringify(SEC_STATE)); } catch { /* private mode */ } }
+function secTitle(panel) { return (panel.querySelector(':scope > .panel-header .panel-title')?.textContent || '').trim(); }
+function secShort(title) {
+  const clean = title.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  for (const [pre, short] of SEC_SHORT) if (clean.startsWith(pre)) return short;
+  return clean.split(/ — |\s\(/)[0].slice(0, 22);
+}
+function secKey(panel) { return panel.id || 'p:' + secShort(secTitle(panel)) + ':' + (panel.parentElement?.id || ''); }
+function setPanelCollapsed(panel, collapsed, save = true) {
+  panel.classList.toggle('collapsed', collapsed);
+  if (save) { SEC_STATE[panel.dataset.secKey] = collapsed ? 1 : 0; secSave(); }
+  refreshSectionNav();
+}
+function initSectionNav() {
+  const containers = ['tab-wallets', 'tab-journal', 'tab-curve', 'curve-sol', 'curve-bsc', 'tab-settings'].map((id) => document.getElementById(id)).filter(Boolean);
+  for (const box of containers) {
+    const panels = [...box.children].filter((el) => el.classList.contains('panel') && el.querySelector(':scope > .panel-header .panel-title'));
+    if (!panels.length) continue;
+    panels.forEach((panel, i) => {
+      panel.dataset.secKey = secKey(panel);
+      panel.classList.add('collapsible');
+      const header = panel.querySelector(':scope > .panel-header');
+      const chev = document.createElement('span');
+      chev.className = 'panel-chev';
+      chev.textContent = '▾';
+      header.appendChild(chev);
+      header.addEventListener('click', (e) => {
+        if (e.target.closest('button, a, input, select, textarea, label, summary')) return;
+        setPanelCollapsed(panel, !panel.classList.contains('collapsed'));
+      });
+      const saved = SEC_STATE[panel.dataset.secKey];
+      panel.classList.toggle('collapsed', saved == null ? i > 0 : saved === 1);
+    });
+    if (panels.length < 3) continue;
+    const nav = document.createElement('div');
+    nav.className = 'sec-nav';
+    for (const panel of panels) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sec-chip';
+      b.textContent = secShort(secTitle(panel));
+      b.dataset.target = panel.dataset.secKey;
+      b.addEventListener('click', () => {
+        setPanelCollapsed(panel, false);
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      nav.appendChild(b);
+    }
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'sec-chip ghost';
+    all.textContent = 'Свернуть все';
+    all.addEventListener('click', () => { panels.forEach((pn) => setPanelCollapsed(pn, true)); });
+    nav.appendChild(all);
+    box.insertBefore(nav, panels[0]);
+  }
+  refreshSectionNav();
+}
+function refreshSectionNav() {
+  document.querySelectorAll('.sec-chip[data-target]').forEach((b) => {
+    const panel = document.querySelector(`.panel[data-sec-key="${CSS.escape(b.dataset.target)}"]`);
+    if (!panel) return;
+    b.classList.toggle('hidden', panel.classList.contains('hidden'));
+    b.classList.toggle('open', !panel.classList.contains('collapsed'));
+  });
 }
 
 function isFavMint(mint) {
@@ -4694,6 +4803,51 @@ function renderBscCurve(cv) {
       <td class="mono">${t.vol ? Number(t.vol).toFixed(t.volSym === 'USD' ? 0 : 2) + ' ' + (t.volSym || '') : '—'}</td>
     </tr>`).join('') : '<tr><td colspan="5" class="text-muted" style="text-align:center;padding:18px">Сейчас нет токенов, заполнивших кривую хотя бы на 50%.</td></tr>';
 }
+function renderMigProfile(cv) {
+  const tb = document.getElementById('mig-profile-table');
+  const rl = document.getElementById('mig-profile-recent');
+  if (!tb || !rl) return;
+  const pr = cv?.migrations?.profile;
+  if (!pr) {
+    tb.innerHTML = '<tr><td colspan="5" class="text-muted" style="text-align:center;padding:18px">Данные появятся после следующей публикации с ПК-раннера.</td></tr>';
+    rl.innerHTML = '';
+    return;
+  }
+  const v = (x) => (x == null ? '—' : x + '%');
+  tb.innerHTML = (pr.table || []).map((g) => {
+    const a = g.all || {};
+    const f = g.forward || {};
+    const strong = g.key === 'hotClean' || g.key === 'clean';
+    const weak = g.key === 'junk' || g.key === 'dump';
+    return `<tr>
+      <td style="font-weight:${strong ? 700 : 500};color:${weak ? 'var(--danger)' : strong ? 'var(--success)' : 'inherit'}">${curveEsc(g.label)}</td>
+      <td class="mono">${a.n ?? 0}</td>
+      <td class="mono">${v(a.x5)} / ${v(a.x10)}</td>
+      <td class="mono">${v(a.real3)} / ${v(a.real5)}</td>
+      <td class="mono" style="font-size:11px">${f.n || 0} • ${v(f.x5)} • ${v(f.real3)}</td>
+    </tr>`;
+  }).join('');
+  const rec = pr.recent || [];
+  const cnt = document.getElementById('mig-profile-recent-cnt');
+  if (cnt) cnt.textContent = `(${rec.length}, горячих: ${rec.filter((r) => r.hotTheme).length})`;
+  rl.innerHTML = rec.length ? rec.map((r) => {
+    const tags = [];
+    if (r.hotTheme) tags.push(`<span class="badge b-wallet">🔥 ${curveEsc(r.hotTheme)}</span>`);
+    if (r.junk) tags.push(`<span class="badge b-danger" title="${curveEsc(r.junk)}">мусор: ${curveEsc(r.junk.split(';')[0])}${r.junk.includes(';') ? '…' : ''}</span>`);
+    if (r.earlyDump === 1) tags.push('<span class="badge b-danger">слил к 2-й мин</span>');
+    if (!tags.length) tags.push('<span class="badge b-neutral">чисто</span>');
+    const x = Number(r.maxX || 0);
+    return `<tr>
+      <td>${curveTokenCell(r)}</td>
+      <td class="mono" style="font-size:11px">${fmtTimeHHMM(r.migratedAt)}<div class="text-muted">${r.ttmMin != null ? (r.ttmMin < 1 ? 'мгновенная' : 'кривая ' + Math.round(r.ttmMin) + ' мин') : ''}</div></td>
+      <td style="display:flex;flex-wrap:wrap;gap:4px">${tags.join('')}</td>
+      <td class="mono" style="font-size:11px">${r.buyShare != null ? Math.round(r.buyShare * 100) + '%' : '—'} / ${r.avgTrade != null ? '$' + Number(r.avgTrade).toFixed(0) : '—'}<div class="text-muted">дев ${r.devBuySol != null ? Number(r.devBuySol).toFixed(2) : '—'} SOL</div></td>
+      <td class="mono">${fmtUsd(r.peakMcap)} <span style="font-weight:700;color:${x >= 2 ? 'var(--success)' : 'var(--fg-muted)'}">${x.toFixed(2)}x</span></td>
+      <td class="mono">${fmtUsd(r.curMcap)}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="6" class="text-muted" style="text-align:center;padding:14px">Миграций за 6 часов нет.</td></tr>';
+}
+
 function renderCurveFunders(cv) {
   const statsEl = document.getElementById('curve-funders-stats');
   const el = document.getElementById('curve-funders-list');
@@ -4753,6 +4907,7 @@ function renderCurve() {
     callsEl.innerHTML = '';
     liveEl.innerHTML = '';
     renderCurveFunders(null);
+    renderMigProfile(null);
     return;
   }
   const f = cv.feed || {};
@@ -4768,6 +4923,7 @@ function renderCurve() {
   renderCurveTop(cv);
   renderInsta(cv);
   renderCurveFunders(cv);
+  renderMigProfile(cv);
   const kpis = [
     ['Сигналов', st.total || 0], ['С итогом (≥2ч)', st.matured || 0], ['Мигрировали', (st.pctMigrated || 0) + '%'],
     ['2x+', (st.pct2x || 0) + '%'], ['5x+', (st.pct5x || 0) + '%'], ['10x+', (st.pct10x || 0) + '%'],
@@ -4982,6 +5138,7 @@ document.querySelectorAll('#chain-switch .chain-btn').forEach(btn => {
 });
 
 document.querySelectorAll('.tab-btn, .dock-btn').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+try { initSectionNav(); } catch (e) { console.warn('section nav', e); }
 
 document.querySelectorAll('#radar-filters .pill-btn').forEach(btn => {
   btn.addEventListener('click', () => {
