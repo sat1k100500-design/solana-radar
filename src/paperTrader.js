@@ -28,6 +28,10 @@ const TP2_SHARE = 0.40;
 const TP3_X = 10.0;
 const POST_TP1_TRAIL_DD = Number(process.env.PAPER_POST_TP1_TRAIL_DD || 0.40); // -40% from peak between 2x and 4x
 const POST_TP1_FLOOR_X = Number(process.env.PAPER_POST_TP1_FLOOR_X || 1.0);    // never below breakeven (1.0x)
+// Moonbag (last 10% after TP2 4x): trailing stop -50% from peak, never below 2.0x. Most runners end <10% of their
+// peak, so an untrailed tail usually rode back to ~0; this locks >=2x on it and still lets it run toward 10x.
+const MOONBAG_TRAIL_DD = Number(process.env.PAPER_MOONBAG_TRAIL_DD || 0.50);
+const MOONBAG_FLOOR_X = Number(process.env.PAPER_MOONBAG_FLOOR_X || 2.0);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS paper_trades (
@@ -509,6 +513,20 @@ function processTradeTick(row, liveMcap, liveLiq = null, now = Date.now(), { not
         }
       }
 
+      // 3c) Moonbag trailing stop after TP2 (-50% from peak, floor 2.0x), creeps up while the price rises
+      if (trade.status === 'OPEN' && trade.tp2_hit && !trade.tp3_hit && trade.remaining_share > 0) {
+        const peakX = fillMcap > 0 ? Math.max(TP2_X, Number(trade.peak_mcap || fillMcap) / fillMcap) : TP2_X;
+        const tailStopX = Math.max(MOONBAG_FLOOR_X, peakX * (1 - MOONBAG_TRAIL_DD));
+        if (x <= tailStopX) {
+          const execMcap = curMcap * (1 - EXIT_SLIPPAGE);
+          executeSellLeg(trade, trade.remaining_share, execMcap, 'TRAIL_SL', now);
+          trade.status = 'CLOSED';
+          trade.closed_at = now;
+          trade.exit_reason = `TP 4x + хвост по трейлу (${x.toFixed(2)}x / пик ${peakX.toFixed(2)}x)`;
+          logs.push(`TAIL_TRAIL $${trade.symbol} @ ${fmtK(curMcap)} (${x.toFixed(2)}x от пика ${peakX.toFixed(2)}x, итог ${fmtPnl(trade)})`);
+        }
+      }
+
       // 4) Timeouts & dead-moonbag cleanup
       if (trade.status === 'OPEN') {
         if (!trade.tp1_hit && ageH >= MAX_HOLD_PRE_TP1_H) {
@@ -663,7 +681,9 @@ function enrichTradeRow(r) {
 
   const trailStopX = (r.status === 'OPEN' && r.tp1_hit && !r.tp2_hit)
     ? Number(Math.max(POST_TP1_FLOOR_X, Math.max(TP1_X, peakX) * (1 - POST_TP1_TRAIL_DD)).toFixed(2))
-    : null;
+    : (r.status === 'OPEN' && r.tp2_hit && !r.tp3_hit)
+      ? Number(Math.max(MOONBAG_FLOOR_X, Math.max(TP2_X, peakX) * (1 - MOONBAG_TRAIL_DD)).toFixed(2))
+      : null;
 
   return {
     id: r.id,

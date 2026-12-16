@@ -4232,9 +4232,11 @@ function renderPaperTrader() {
     openBody.innerHTML = openList.map((t) => {
       const trailVal = t.tp1Hit && !t.tp2Hit
         ? Number(t.trailStopX || Math.max(1.0, Math.max(2.0, Number(t.peakX || 2)) * 0.60)).toFixed(2)
-        : null;
+        : t.tp2Hit && !t.tp3Hit
+          ? Number(t.trailStopX || Math.max(2.0, Math.max(4.0, Number(t.peakX || 4)) * 0.50)).toFixed(2)
+          : null;
       const slLabel = t.tp1Hit
-        ? `<span style="color:var(--success);font-weight:700">2x ✓</span>${trailVal ? ` <span class="text-muted" title="Трейлинг-стоп -40% от пика (пол 1.0x)">трейл ${trailVal}x</span>` : ''}`
+        ? `<span style="color:var(--success);font-weight:700">2x ✓</span>${trailVal ? ` <span class="text-muted" title="${t.tp2Hit ? 'Хвост 10%: трейлинг-стоп -50% от пика (пол 2.0x)' : 'Трейлинг-стоп -40% от пика (пол 1.0x)'}">трейл ${trailVal}x</span>` : ''}`
         : `<span class="text-muted">SL -${Math.round((t.slPct || 0.4) * 100)}%</span>`;
       const tp2Badge = t.tp2Hit ? ' <span style="color:var(--success);font-weight:700">4x ✓</span>' : ' <span class="text-muted">4x</span>';
       const remPct = Math.round(Number(t.remainingShare || 0) * 100);

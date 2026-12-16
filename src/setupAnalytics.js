@@ -15,6 +15,8 @@ const TP2_SHARE = 0.40;
 const TP3_X = 10.0;
 const POST_TP1_TRAIL_DD = 0.40;
 const POST_TP1_FLOOR_X = 1.0;
+const MOONBAG_TRAIL_DD = 0.50;
+const MOONBAG_FLOOR_X = 2.0;
 const PATH_LAG_MAX_MIN = 20;
 
 function r2(n) {
@@ -94,6 +96,15 @@ function simPathExact(row, pts, slPct) {
         realized += sellLeg(netCost, rem, Math.max(0, x));
         rem = 0;
         exitReason = `Трейл -${Math.round(POST_TP1_TRAIL_DD * 100)}% (${x.toFixed(2)}x)`;
+        break;
+      }
+    }
+    if (tp2 && !tp3) {
+      const tailStopX = Math.max(MOONBAG_FLOOR_X, Math.max(TP2_X, peakXAfterTp1) * (1 - MOONBAG_TRAIL_DD));
+      if (x <= tailStopX) {
+        realized += sellLeg(netCost, rem, Math.max(0, x));
+        rem = 0;
+        exitReason = 'TP 4x + хвост по трейлу';
         break;
       }
     }
