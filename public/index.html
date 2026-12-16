@@ -2107,9 +2107,15 @@ function hydrateChainSlice(target, slice, snapAt, chain = 'solana') {
     address: normAddr(w.address, c),
     from_cloud: 1
   }));
+  // The runner's wallet base is the source of truth: once a snapshot carries it, drop wallets the browser
+  // classified on its own (they used a much weaker Tier rule) and keep only the user's manual ones.
+  if (slice.wallets) {
+    target.serverWallets = true;
+    target.walletTrades = [];
+  }
   if (incomingWallets.length || (snapNewer && slice.wallets)) {
     const manualOnly = (target.wallets || []).filter(w => w.is_manual);
-    const baseList = snapNewer ? manualOnly : (target.wallets || []);
+    const baseList = (snapNewer || slice.wallets) ? manualOnly : (target.wallets || []);
     const wMap = new Map(baseList.map(w => [normAddr(w.address, c), { ...w, address: normAddr(w.address, c) }]));
     for (const w of incomingWallets) {
       const cur = wMap.get(w.address);
@@ -2295,6 +2301,7 @@ function rebuildBrowserWallets(chain = activeChain) {
   const c = normChain(chain);
   const meta = CHAIN_CFG[c];
   const cs = getCS(c);
+  if (cs.serverWallets) return; // runner snapshot owns the wallet base
   const banned = new Set(cs.bannedBots);
   const preservedMap = new Map(
     (cs.wallets || [])
@@ -2573,7 +2580,7 @@ async function evaluatePairBrowser(pair, cfg, poolOverride = null, isManualCheck
       tf.uniqueBuyers = b1; tf.uniqueSellers = s1;
       tf.avgBuyUsd = Number(((vol1h * (b1 / (b1 + s1))) / Math.max(1, b1)).toFixed(1));
     }
-  } else if (c !== 'eth') {
+  } else if (c !== 'eth' && !cs.serverWallets) {
     for (const b of tf.hft) if (!cs.bannedBots.includes(b)) cs.bannedBots.push(b);
     for (const t of tf.organic) {
       if (t.volumeUsd >= 75) cs.walletTrades.push({ wallet: t.wallet, mint, symbol, kind: t.kind, usd: t.volumeUsd, mcap, ts: t.ts });
@@ -3346,7 +3353,7 @@ function buildBrowserState(chain = activeChain) {
     chain: c,
     radar: { chain: c, signals: sigs, scanInProgress: cs.scanInProgress, stats: cs.stats },
     wallets: {
-      stats: ov && cs.walletTrades.length === 0 ? ov : {
+      stats: ov && (cs.serverWallets || cs.walletTrades.length === 0) ? ov : {
         tokensMined: Math.max(ov?.tokensMined || 0, new Set(cs.walletTrades.map(t => t.mint)).size),
         rawWalletsSeen: Math.max(ov?.rawWalletsSeen || 0, new Set(cs.walletTrades.map(t => t.wallet)).size),
         botsBanned: Math.max(ov?.botsBanned || 0, cs.bannedBots.length),
