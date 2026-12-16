@@ -1710,6 +1710,7 @@
           </table>
         </div>
       </details>
+      <div id="mig-profile-path" class="text-muted" style="font-size:11px;line-height:1.5;margin-top:6px"></div>
     </div>
     <div class="panel">
       <div class="panel-header"><div class="panel-title">🏆 Топ-10 наших находок</div></div>
@@ -4807,6 +4808,13 @@ function renderMigProfile(cv) {
   const tb = document.getElementById('mig-profile-table');
   const rl = document.getElementById('mig-profile-recent');
   if (!tb || !rl) return;
+  const mp = cv?.migrations?.minutePath;
+  const pl = document.getElementById('mig-profile-path');
+  if (pl) {
+    pl.innerHTML = mp && mp.migrations
+      ? `⏱ Цена после миграции пишется каждую минуту первого часа (дальше раз в 10–30 мин), с ${new Date(mp.since).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}: <b>${mp.fullHour || 0}</b> миграций с полным первым часом (всего в записи ${mp.migrations}). Разбор первых минут — когда наберётся 2–3 дня.`
+      : '';
+  }
   const pr = cv?.migrations?.profile;
   if (!pr) {
     tb.innerHTML = '<tr><td colspan="5" class="text-muted" style="text-align:center;padding:18px">Данные появятся после следующей публикации с ПК-раннера.</td></tr>';

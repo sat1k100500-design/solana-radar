@@ -21,6 +21,7 @@ const { getDexTokensBatch } = require('./providers');
 const { startPumpCreateFeed } = require('./pumpCreateFeed');
 const { enqueueEarly } = require('./earlyTrades');
 const instaWatch = require('./instaWatch');
+const migrationPath = require('./migrationPath');
 
 const WS_URL = 'wss://pumpportal.fun/api/data';
 const K_CURVE = 30 * 1_073_000_000 / 1e9; // vSol * vTokens / 1e9 (initial 30 SOL / 1.073B virtual tokens)
@@ -656,7 +657,11 @@ async function checkMigrationHolders(mint, poolAddress, apiKey) {
 }
 
 let migBusy = false;
-/** Poll tracked migrations: every 3 min in the first hour, 10 min until 6h, 30 min until 24h, then done. */
+/**
+ * Poll tracked migrations: every 3 min in the first hour, 10 min until 6h, 30 min until 24h, then done.
+ * On top of that, a price point every minute of the first hour goes to mig_path (statistics only); the study
+ * columns (peaks, min, current) keep the 3/10/30-min cadence so they stay comparable with the 12-16 study.
+ */
 async function pollMigrations() {
   if (migBusy) return null;
   migBusy = true;
@@ -665,14 +670,21 @@ async function pollMigrations() {
     db.prepare('DELETE FROM curve_migrations WHERE migrated_at < ?').run(now - 14 * 86400_000);
     db.prepare('DELETE FROM early_funder_hits WHERE seen_at < ?').run(now - 30 * 86400_000);
     db.prepare('UPDATE curve_migrations SET done = 1 WHERE done = 0 AND migrated_at < ?').run(now - 24 * 3600_000);
+    try { migrationPath.prunePaths(now); } catch { /* stats only */ }
     // Profile flags (hot theme / junk / early dump) — statistics only; also backfills older rows a batch at a time
     try { require('./migrationFlags').backfillFlags(200); } catch { /* stats only */ }
-    const rows = db.prepare('SELECT * FROM curve_migrations WHERE done = 0 ORDER BY migrated_at DESC LIMIT 400').all();
+    // All open rows, no LIMIT: ~600–900 migrations are open at once (24h each), and a LIMIT 400 silently stopped
+    // polling everything older than ~12–16h (so peak_24h / cur_mcap really ended there).
+    const rows = db.prepare('SELECT * FROM curve_migrations WHERE done = 0 ORDER BY migrated_at DESC').all();
+    let lastSample = new Map();
+    try { lastSample = migrationPath.lastSampleMap(now); } catch { /* stats only */ }
     const due = rows.filter((r) => {
       const age = now - r.migrated_at;
       if (age < 90_000) return false; // give Dexscreener a moment to list the PumpSwap pair
       const every = age < 3600_000 ? 180_000 : age < 6 * 3600_000 ? 600_000 : 1800_000;
-      return now - Number(r.last_checked || 0) >= every;
+      r.fullDue = now - Number(r.last_checked || 0) >= every;
+      r.minuteDue = migrationPath.isMinuteDue(r, now, lastSample);
+      return r.fullDue || r.minuteDue;
     });
     if (!due.length) return { polled: 0 };
     const dex = await getDexTokensBatch(due.map((r) => r.mint), 'solana');
@@ -684,15 +696,19 @@ async function pollMigrations() {
       .sort((a, b) => a - b);
     const batchSolUsd = solPrices.length ? solPrices[Math.floor(solPrices.length / 2)] : 0;
     let polled = 0;
+    let sampled = 0;
     for (const r of due) {
       const pair = dex.get(r.mint);
       const age = now - r.migrated_at;
       if (!pair) {
+        if (!r.fullDue) continue; // a per-minute sample only: nothing to record
         if (age > 2 * 3600_000 && !r.m_checked_at) db.prepare('UPDATE curve_migrations SET done = 1, last_checked = ? WHERE mint = ?').run(now, r.mint);
         else db.prepare('UPDATE curve_migrations SET last_checked = ? WHERE mint = ?').run(now, r.mint);
         continue;
       }
       if (pair._suspectPrice) continue;
+      try { migrationPath.recordPoint(r, pair, now); sampled++; } catch { /* stats only */ }
+      if (!r.fullDue) continue; // per-minute sample only; the study columns keep their own cadence
       polled++;
       const mcap = Number(pair.marketCap || pair.fdv || 0);
       const solUsd = batchSolUsd;
@@ -730,7 +746,7 @@ async function pollMigrations() {
       const keys = Object.keys(u);
       db.prepare(`UPDATE curve_migrations SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE mint = ?`).run(...keys.map((k) => u[k]), r.mint);
     }
-    return { polled };
+    return { polled, sampled };
   } finally {
     migBusy = false;
   }
@@ -757,9 +773,12 @@ function getMigrationSnapshot(now) {
   const recent = db.prepare('SELECT * FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NULL AND m_checked_at IS NOT NULL ORDER BY COALESCE(peak_24h, 0) DESC LIMIT 40').all(now - 24 * 3600_000);
   let profile = null;
   try { profile = require('./migrationFlags').getFlagsSnapshot(now); } catch { /* stats only */ }
+  let minutePath = null;
+  try { minutePath = migrationPath.getPathStats(now); } catch { /* stats only */ }
   return {
     coverage,
     profile,
+    minutePath,
     stats: {
       last24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NULL').get(now - 24 * 3600_000).c,
       excluded24h: db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE migrated_at >= ? AND invalid IS NOT NULL').get(now - 24 * 3600_000).c,
