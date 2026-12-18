@@ -23,10 +23,11 @@ const MAX_WATCH_AGE_DAYS = Number(process.env.SLEEPER_MAX_AGE_DAYS || 28);
 const MIN_REST_HOURS = Number(process.env.SLEEPER_MIN_REST_H || 16);
 const MIN_FIRST_WAVE_MCAP = Number(process.env.SLEEPER_MIN_PEAK_MCAP || 50_000);
 const MAX_FIRST_WAVE_MCAP = Number(process.env.SLEEPER_MAX_PEAK_MCAP || 5_000_000);
+const WAKE_MIN_FIRST_WAVE_MCAP = Number(process.env.SLEEPER_WAKE_MIN_PEAK_MCAP || 250_000);
 const DUMP_RATIO_MAX = 0.45; // must drop >=55% from first-wave peak (min_mcap <= 45% of peak)
 const WAKE_MIN_MCAP = Number(process.env.SLEEPER_WAKE_MIN_MCAP || 40_000);
-const WAKE_MAX_MCAP = Number(process.env.SLEEPER_WAKE_MAX_MCAP || 300_000);
-const WAKE_MIN_LIQ = Number(process.env.SLEEPER_WAKE_MIN_LIQ || 12_000);
+const WAKE_MAX_MCAP = Number(process.env.SLEEPER_WAKE_MAX_MCAP || 150_000);
+const WAKE_MIN_LIQ = Number(process.env.SLEEPER_WAKE_MIN_LIQ || 20_000);
 const WAKE_MIN_VOL1H = Number(process.env.SLEEPER_WAKE_MIN_VOL1H || 8_000);
 const WAKE_MIN_VOL5M = Number(process.env.SLEEPER_WAKE_MIN_VOL5M || 500);
 const WAKE_MIN_FROM_LOW_X = Number(process.env.SLEEPER_MIN_FROM_LOW_X || 1.7);
@@ -385,13 +386,16 @@ function evaluateSleeperWakeup(watch, pair, now = Date.now()) {
   if (!dumped || effAgeHours < MIN_REST_HOURS) {
     return { stage: 'SLEEPING', call: false, reason: !dumped ? 'not_dumped' : 'too_young', metrics };
   }
+  if (peak < WAKE_MIN_FIRST_WAVE_MCAP) {
+    return { stage: 'SLEEPING', call: false, reason: 'weak_first_wave', metrics };
+  }
 
   // Already called recently (within 72h)
   if (watch.last_called_at && (now - Number(watch.last_called_at)) < WAKE_COOLDOWN_MS) {
     return { stage: 'CALLED', call: false, reason: 'cooldown', metrics };
   }
 
-  // Early wakeup zone (before hitting DexScreener $450K+ trends)
+  // Early wakeup zone ($40K-$150K, Liq >= $20K, proven >= $250K first wave)
   const inWakeZone = mcap >= WAKE_MIN_MCAP && mcap <= WAKE_MAX_MCAP && liq >= WAKE_MIN_LIQ;
   const notOverextended = peak > 0 ? mcap <= peak * 1.45 : true;
   const bouncedOffLow = fromLowX >= WAKE_MIN_FROM_LOW_X;
@@ -404,7 +408,7 @@ function evaluateSleeperWakeup(watch, pair, now = Date.now()) {
   // "Warming up on base" watchlist (earlier visual radar before full breakout confirmation).
   // Still bleeding (6h down, 24h −30% or worse) is not warming, even after a flat hour.
   const notBleeding = ch6h >= 0 && ch1h >= -3 && ch24h >= -30;
-  const isWarming = mcap >= 25_000 && mcap <= 350_000 && liq >= 9_000 && fromLowX >= 1.35 && (vol1h >= 3_000 || vol6h >= 15_000)
+  const isWarming = mcap >= 25_000 && mcap <= 200_000 && liq >= 15_000 && fromLowX >= 1.35 && (vol1h >= 3_000 || vol6h >= 15_000)
     && notBleeding && (ch1h >= 3 || ch6h >= 15);
 
   // Nothing is called or listed on an unverified base: the caller checks the candles and evaluates again

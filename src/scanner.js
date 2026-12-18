@@ -595,6 +595,7 @@ async function evaluateCandidate(pair, settings, geckoPoolAddr = null, chain = '
           athMcap: structure.athMcap,
           drawdownPct: structure.drawdownPct,
           cvdPct: tradeFlow.cvdPct,
+          top10Pct: sec?.top10Pct ?? null,
           smartInside: smart.inside,
           smartHoldingCount: smart.holdingCount,
           isVeteranRevival,

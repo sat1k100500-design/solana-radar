@@ -28,6 +28,13 @@ const TP2_SHARE = 0.40;
 const TP3_X = 10.0;
 const POST_TP1_TRAIL_DD = Number(process.env.PAPER_POST_TP1_TRAIL_DD || 0.40); // -40% from peak between 2x and 4x
 const POST_TP1_FLOOR_X = Number(process.env.PAPER_POST_TP1_FLOOR_X || 1.0);    // never below breakeven (1.0x)
+// Pre-TP1 profit protection: once a trade proves +65% momentum (1.65x), tighten SL from -40% to -15% (0.85x).
+// Leaves room for volatile meme entry retests (e.g. $LAST dipped to 0.88x before 2.22x) while stopping
+// round-tripped near-misses (e.g. $BITCAT 1.89x -> -41%, $Matrioshka 1.76x -> -42%) from bleeding full -40%.
+const PRE_TP1_PROTECT_TRIGGER_X = Number(process.env.PAPER_PROTECT_TRIGGER_X || 1.65);
+const PRE_TP1_PROTECT_FLOOR_X = Number(process.env.PAPER_PROTECT_FLOOR_X || 0.85);
+const MATURE_MIN_SCORE = Number(process.env.PAPER_MATURE_MIN_SCORE || 80);
+const MATURE_MAX_MCAP = Number(process.env.PAPER_MATURE_MAX_MCAP || 400_000);
 // Moonbag (last 10% after TP2 4x): trailing stop -50% from peak, never below 2.0x. Most runners end <10% of their
 // peak, so an untrailed tail usually rode back to ~0; this locks >=2x on it and still lets it run toward 10x.
 const MOONBAG_TRAIL_DD = Number(process.env.PAPER_MOONBAG_TRAIL_DD || 0.50);
@@ -126,6 +133,8 @@ function classifyPaperSetup(cand) {
 
   // Common live-tape & safety guards
   const minVol5m = c === 'bsc' ? 400 : 500;
+  const rawTop10 = cand.top10Pct ?? cand.top10_pct;
+  if (c === 'solana' && rawTop10 != null && Number(rawTop10) <= 0) return null;
   if (mcap < 40000 || mcap > 850000) return null;
   if (liq < 6000) return null;
   if (ch1h <= -15 || ch5m <= -8) return null;
@@ -153,14 +162,14 @@ function classifyPaperSetup(cand) {
     return { id: 'sol_wallet_first', label: '🚨 Wallet-First', slPct: 0.40 };
   }
 
-  // 3. Solana Mature Pullback (3h–14d, DD 15-55%, $100K-$650K) -> SL -40%
+  // 3. Solana Mature Pullback (3h–14d, DD 15-55%, $100K-<$400K, Score >=80) -> SL -40%
   if (
     c === 'solana' &&
     !isVeteranRevival &&
     ageHours >= 3 && ageHours < 336 &&
     dd >= 15 && dd <= 55 &&
-    mcap >= 100000 && mcap <= 650000 &&
-    score >= 70 &&
+    mcap >= 100000 && mcap < MATURE_MAX_MCAP &&
+    score >= MATURE_MIN_SCORE &&
     (cvd <= 0 || cvd >= 48) &&
     vol1h >= 12000
   ) {
@@ -466,7 +475,16 @@ function processTradeTick(row, liveMcap, liveLiq = null, now = Date.now(), { not
     logs.push(`RUG $${trade.symbol}: закрыт в $0 (итог ${fmtPnl(trade)})`);
   } else if (validPrice) {
     // 2) Stop-Loss (only BEFORE TP1 @ 2x; fills honestly at live gapped-down market price minus exit slippage)
-    if (!trade.tp1_hit && x <= slLevel) {
+    const peakXPreTp1 = fillMcap > 0 ? Number(trade.peak_mcap || fillMcap) / fillMcap : 1;
+    const protectActive = peakXPreTp1 >= PRE_TP1_PROTECT_TRIGGER_X && PRE_TP1_PROTECT_FLOOR_X > slLevel;
+    if (!trade.tp1_hit && protectActive && x <= PRE_TP1_PROTECT_FLOOR_X) {
+      const execMcap = curMcap * (1 - EXIT_SLIPPAGE);
+      executeSellLeg(trade, trade.remaining_share, execMcap, 'PROTECT_SL', now);
+      trade.status = 'CLOSED';
+      trade.closed_at = now;
+      trade.exit_reason = `Защита -${Math.round((1 - PRE_TP1_PROTECT_FLOOR_X) * 100)}% (${x.toFixed(2)}x / пик ${peakXPreTp1.toFixed(2)}x)`;
+      logs.push(`PROTECT_SL $${trade.symbol} @ ${fmtK(curMcap)} (${x.toFixed(2)}x после пика ${peakXPreTp1.toFixed(2)}x, итог ${fmtPnl(trade)})`);
+    } else if (!trade.tp1_hit && x <= slLevel) {
       const execMcap = curMcap * (1 - EXIT_SLIPPAGE);
       executeSellLeg(trade, trade.remaining_share, execMcap, 'SL', now);
       trade.status = 'CLOSED';

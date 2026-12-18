@@ -843,6 +843,7 @@ function formatPaperEventMessage(trade, ev, cashUsd = null) {
   else if (evType.startsWith('TP2')) header = `🚀 <b>TP2 4x HIT!</b> • #${trade.id} • ${chainBadge}`;
   else if (evType.startsWith('TP1')) header = `✅ <b>TP1 2x HIT!</b> • #${trade.id} • ${chainBadge}`;
   else if (evType === 'TRAIL_SL') header = `🛡 <b>ТРЕЙЛ-СТОП (${escapeHtml(trade.exit_reason || 'Трейл -40%')})</b> • #${trade.id} • ${chainBadge}`;
+  else if (evType === 'PROTECT_SL') header = `🛡 <b>ЗАЩИТНЫЙ СТОП (${escapeHtml(trade.exit_reason || 'Защита -15%')})</b> • #${trade.id} • ${chainBadge}`;
   else if (evType === 'SL') header = `🛑 <b>СТОП (${escapeHtml(trade.exit_reason || 'SL')})</b> • #${trade.id} • ${chainBadge}`;
   else if (evType === 'RUG') header = `💀 <b>RUG (нет ликвы)</b> • #${trade.id} • ${chainBadge}`;
   else header = `⏱ <b>ЗАКРЫТА (${escapeHtml(trade.exit_reason || evType)})</b> • #${trade.id} • ${chainBadge}`;
@@ -867,7 +868,9 @@ function formatPaperEventMessage(trade, ev, cashUsd = null) {
       const trailMcap = fillMcap * trailStopX;
       lines.push(`🛡 Трейл-стоп: <b>${trailStopX.toFixed(2)}x</b> (<b>${fmtUsd(trailMcap)}</b>, -${Math.round(trailDd * 100)}% от пика, пол ${trailFloorX.toFixed(1)}x)`);
     } else if (evType.startsWith('TP2')) {
-      lines.push(`🌙 Хвост <b>${remPct}%</b> оставлен свободным до <b>10x</b> (без трейл-стопа)`);
+      const tailDd = Number(process.env.PAPER_MOONBAG_TRAIL_DD || 0.50);
+      const tailFloorX = Number(process.env.PAPER_MOONBAG_FLOOR_X || 2.0);
+      lines.push(`🌙 Хвост <b>${remPct}%</b> под трейл-стопом <b>-${Math.round(tailDd * 100)}%</b> от пика (пол <b>${tailFloorX.toFixed(1)}x</b>) до <b>10x</b>`);
     }
     lines.push(`💼 PnL по сделке: <b>${pnlStr}</b>`);
   } else {
