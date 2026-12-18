@@ -789,9 +789,14 @@ function formatPaperOpenMessage(trade) {
   const agePart = ageH > 0 ? ` | Возраст: <b>${fmtAgeMin(ageH * 60)}</b>` : '';
   const smartLine = smartCnt > 0 ? `🧠 Смарты держат: <b>${smartCnt}</b>` : null;
 
+  const isSleeper = trade.setup?.id === 'sol_sleeper' || trade.setupId === 'sol_sleeper';
+  const setupMeta = isSleeper && Number(trade.firstWavePeak || 0) > 0
+    ? `(1-я волна <b>${fmtUsd(trade.firstWavePeak)}</b> • <b>${Number(trade.fromLowX || 1).toFixed(1)}x</b> от дна)`
+    : `(Score <b>${score}/100</b>)`;
+
   const lines = [
     `📝 <b>НОВАЯ СДЕЛКА #${trade.id}</b> • ${chainBadge}`,
-    `<b>$${symbol}</b> — <b>${setupLabel}</b> (Score <b>${score}/100</b>)`,
+    `<b>$${symbol}</b> — <b>${setupLabel}</b> ${setupMeta}`,
     ``,
     `💰 Вход: <b>${fmtUsd(entryMcap)}</b> (fill <b>${fmtUsd(fillMcap)}</b>) • Ставка: <b>$${betUsd}</b>`,
     `💧 Liq: <b>${fmtUsd(liq)}</b> | Vol 1h: <b>${fmtUsd(vol1h)}</b>${vol5mPart}`,

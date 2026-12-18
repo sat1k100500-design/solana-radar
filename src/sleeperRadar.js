@@ -18,6 +18,7 @@ const { db, addLog } = require('./db');
 const { PURGED_MINTS, normalizeAddress, isBlacklistedMint } = require('./config');
 const { getDexTokensBatch, getGeckoOhlcv } = require('./providers');
 const { sendSleeperWakeupAlert } = require('./telegram');
+const { maybeOpenSleeperPaperTrade } = require('./paperTrader');
 
 const MAX_WATCH_AGE_DAYS = Number(process.env.SLEEPER_MAX_AGE_DAYS || 28);
 const MIN_REST_HOURS = Number(process.env.SLEEPER_MIN_REST_H || 16);
@@ -606,6 +607,27 @@ async function runSleeperScan({ notify = true } = {}) {
           `🌱 Пробуждение $${sym} @ $${(m.mcap / 1000).toFixed(1)}K (1-я волна $${(Number(m.peak || w.first_wave_peak) / 1000).toFixed(0)}K → дно $${(m.minMcap / 1000).toFixed(1)}K, ${m.fromLowX}x от дна, Vol1h $${(m.vol1h / 1000).toFixed(1)}K)`,
           'info'
         );
+
+        try {
+          const openedPaper = maybeOpenSleeperPaperTrade({
+            mint: w.mint,
+            symbol: sym,
+            firstWavePeak: Number(m.peak || w.first_wave_peak || 0),
+            troughMcap: Number(m.minMcap || 0),
+            fromLowX: Number(m.fromLowX || 1),
+            entryMcap: Number(m.mcap || 0),
+            liq: Number(m.liq || 0),
+            vol1h: Number(m.vol1h || 0),
+            vol5m: Number(m.vol5m || 0),
+            ch1h: r1(m.ch1h),
+            buyRatio: r1(m.buyRatio),
+            ageHours: Number(m.effAgeHours || 0),
+            now
+          }, { notify });
+          if (openedPaper) openPaperMints.add(w.mint);
+        } catch (e) {
+          addLog('sleeper', `[PAPER] Ошибка открытия сделки по $${sym}: ${e.message}`, 'warn');
+        }
 
         if (notify) {
           Promise.resolve(sendSleeperWakeupAlert({

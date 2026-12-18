@@ -35,6 +35,12 @@ const PRE_TP1_PROTECT_TRIGGER_X = Number(process.env.PAPER_PROTECT_TRIGGER_X || 
 const PRE_TP1_PROTECT_FLOOR_X = Number(process.env.PAPER_PROTECT_FLOOR_X || 0.85);
 const MATURE_MIN_SCORE = Number(process.env.PAPER_MATURE_MIN_SCORE || 80);
 const MATURE_MAX_MCAP = Number(process.env.PAPER_MATURE_MAX_MCAP || 400_000);
+const SLEEPER_MIN_PEAK_MCAP = Number(process.env.PAPER_SLEEPER_MIN_PEAK || 250_000);
+const SLEEPER_MIN_MCAP = Number(process.env.PAPER_SLEEPER_MIN_MCAP || 40_000);
+const SLEEPER_MAX_MCAP = Number(process.env.PAPER_SLEEPER_MAX_MCAP || 150_000);
+const SLEEPER_MIN_LIQ = Number(process.env.PAPER_SLEEPER_MIN_LIQ || 20_000);
+const SLEEPER_MIN_VOL1H = Number(process.env.PAPER_SLEEPER_MIN_VOL1H || 8_000);
+const SLEEPER_SL_PCT = Number(process.env.PAPER_SLEEPER_SL_PCT || 0.40);
 // Moonbag (last 10% after TP2 4x): trailing stop -50% from peak, never below 2.0x. Most runners end <10% of their
 // peak, so an untrailed tail usually rode back to ~0; this locks >=2x on it and still lets it run toward 10x.
 const MOONBAG_TRAIL_DD = Number(process.env.PAPER_MOONBAG_TRAIL_DD || 0.50);
@@ -405,6 +411,146 @@ function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) 
     drawdownPct: Math.abs(Number(cand.drawdownPct ?? cand.drawdown_pct ?? 0)),
     ageHours: Number(cand.ageHours ?? cand.age_hours ?? 0),
     smartHoldingCount: Number(cand.smartHoldingCount || 0)
+  };
+  if (notify) {
+    sendPaperOpenAlert(opened).catch(() => {});
+  }
+
+  return opened;
+}
+
+/**
+ * Called by sleeperRadar.runSleeperPass() whenever a verified sleeper wakeup fires.
+ * Enforces the tightened sleeper thresholds (1st wave >= $250K, entry $40K-$150K, liq >= $20K),
+ * cooldown, active-risk cap, and bankroll checks, then executes the same $50 simulated buy.
+ */
+function maybeOpenSleeperPaperTrade(call, { forceEnable = false, notify = true } = {}) {
+  if (!forceEnable && !isPaperEnabled()) return null;
+  if (!call) return null;
+
+  const c = 'solana';
+  const mint = normalizeAddress(call.mint, c);
+  if (!mint) return null;
+
+  const now = Number(call.now || Date.now());
+  const entryMcap = Number(call.entryMcap || 0);
+  const firstWavePeak = Number(call.firstWavePeak || 0);
+  const liq = Number(call.liq || 0);
+  const vol1h = Number(call.vol1h || 0);
+  const vol5m = Number(call.vol5m || 0);
+  const ch1h = Number(call.ch1h || 0);
+  const buyRatio = Number(call.buyRatio ?? 50);
+  const fromLowX = Number(call.fromLowX || 1);
+  const ageHours = Number(call.ageHours || 0);
+
+  if (!(entryMcap >= SLEEPER_MIN_MCAP && entryMcap <= SLEEPER_MAX_MCAP)) return null;
+  if (firstWavePeak < SLEEPER_MIN_PEAK_MCAP) return null;
+  if (liq < SLEEPER_MIN_LIQ) return null;
+  if (vol1h < SLEEPER_MIN_VOL1H) return null;
+  if (vol5m > 0 && vol5m < 500) return null;
+  if (ch1h <= -15) return null;
+  if (buyRatio > 0 && buyRatio < 50) return null;
+
+  // Prevent duplicate open trade or re-entry within cooldown window
+  const recent = db.prepare(`
+    SELECT id, status, opened_at FROM paper_trades
+    WHERE chain = ? AND mint = ? AND (status = 'OPEN' OR opened_at >= ?)
+    ORDER BY opened_at DESC LIMIT 1
+  `).get(c, mint, now - COOLDOWN_MS);
+  if (recent) return null;
+
+  // Enforce active-risk cap and total open cap
+  const openStats = db.prepare(`
+    SELECT
+      COUNT(*) AS total_open,
+      SUM(CASE WHEN tp1_hit = 0 THEN 1 ELSE 0 END) AS risk_open
+    FROM paper_trades WHERE status = 'OPEN'
+  `).get();
+  if (Number(openStats?.risk_open || 0) >= MAX_ACTIVE_RISK) return null;
+  if (Number(openStats?.total_open || 0) >= MAX_TOTAL_OPEN) return null;
+
+  const cash = getAvailableCashUsd();
+  if (cash < BET_USD) return null;
+
+  const setup = { id: 'sol_sleeper', label: '🌱 Спящий', slPct: SLEEPER_SL_PCT };
+  const fillMcap = entryMcap * (1 + ENTRY_SLIPPAGE);
+  const entryFee = r2(BET_USD * SWAP_FEE_PCT + GAS_FEE_USD);
+  const netCostUsd = r2(Math.max(0.01, BET_USD - entryFee));
+  const symbol = String(call.symbol || 'TOKEN').slice(0, 24);
+  const ddFromPeak = firstWavePeak > 0
+    ? Math.max(0, ((firstWavePeak - entryMcap) / firstWavePeak) * 100)
+    : 0;
+
+  const events = [{
+    at: now,
+    type: 'BUY',
+    mcap: Math.round(entryMcap),
+    fillMcap: Math.round(fillMcap),
+    share: 1.0,
+    usd: BET_USD,
+    fee: entryFee,
+    ch1h: Number(ch1h.toFixed(1)),
+    dd: Number(ddFromPeak.toFixed(1)),
+    ageH: Number(ageHours.toFixed(1)),
+    cvd: Number(buyRatio.toFixed(1)),
+    vol1h: Math.round(vol1h),
+    firstWavePeak: Math.round(firstWavePeak),
+    fromLowX: Number(fromLowX.toFixed(2))
+  }];
+
+  const info = db.prepare(`
+    INSERT INTO paper_trades (
+      chain, mint, symbol, setup_id, setup_label, score,
+      opened_at, closed_at, status,
+      entry_mcap, fill_mcap, cur_mcap, peak_mcap, min_mcap,
+      sl_pct, bet_usd, net_cost_usd, remaining_share, realized_usd, fees_usd,
+      tp1_hit, tp2_hit, tp3_hit, exit_reason, events_json, updated_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, 0,
+      ?, NULL, 'OPEN',
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, 1.0, 0, ?,
+      0, 0, 0, NULL, ?, ?
+    )
+  `).run(
+    c, mint, symbol, setup.id, setup.label,
+    now,
+    entryMcap, fillMcap, entryMcap, entryMcap, entryMcap,
+    setup.slPct, BET_USD, netCostUsd, entryFee,
+    JSON.stringify(events), now
+  );
+
+  const id = Number(info.lastInsertRowid);
+  try {
+    addLog(
+      'paper',
+      `[PAPER] BUY $${symbol} (SOL) @ ${fmtK(entryMcap)} (fill ${fmtK(fillMcap)}, $${BET_USD}, SL -${Math.round(setup.slPct * 100)}%, ${setup.label}, 1w ${fmtK(firstWavePeak)}, ${fromLowX.toFixed(1)}x off low)`
+    );
+  } catch {}
+
+  const opened = {
+    id,
+    chain: c,
+    mint,
+    symbol,
+    setup,
+    setupLabel: setup.label,
+    slPct: setup.slPct,
+    score: 0,
+    firstWavePeak,
+    fromLowX,
+    entryMcap,
+    fillMcap,
+    betUsd: BET_USD,
+    entryFee,
+    liquidity: liq,
+    vol1h,
+    vol5m,
+    ch1h,
+    cvdPct: buyRatio,
+    drawdownPct: ddFromPeak,
+    ageHours,
+    smartHoldingCount: 0
   };
   if (notify) {
     sendPaperOpenAlert(opened).catch(() => {});
@@ -831,6 +977,7 @@ function getPaperSnapshot({ forceInclude = false } = {}) {
 module.exports = {
   classifyPaperSetup,
   maybeOpenPaperTrade,
+  maybeOpenSleeperPaperTrade,
   processTradeTick,
   purgeInvalidPaperTrades,
   updatePaperPositions,
