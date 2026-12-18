@@ -1474,9 +1474,9 @@
         <div class="mono text-muted" id="paper-meta" style="font-size:11px"></div>
       </div>
       <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 8px">
-        Авто-вход <b>$20</b> в момент первого появления сетапа (≤30 мин после зрелого сигнала/алерта; +2% слиппедж, 1% комиссия + $0.25 газ на своп, без добора старых сливов).
-        Сетапы: <b>🧟 Воскрешение</b> (SL -30%), <b>🔥 Зрелый откат</b> (3ч+, DD 15–55%, $100–650K, SL -40%), <b>🚨 Wallet-First</b> (SL -40%), <b>🔥 BSC &lt;$250K + 2+ смарта</b> (SL -30%).
-        Лестница: <b>50% на 2x</b> → <b>трейл-стоп −40% от пика (пол 1.0x) до 4x</b> → <b>40% на 4x</b> → <b>хвост 10% до 10x</b>. Общий портфель SOL + BNB.
+        Авто-вход <b>$50</b> в момент первого появления сетапа (≤30 мин после зрелого сигнала/алерта; +2% слиппедж, 1% комиссия + $0.25 газ на своп, без добора старых сливов).
+        Сетапы: <b>🧟 Воскрешение</b> (SL -30%), <b>🔥 Зрелый откат</b> (3ч+, Score ≥80, DD 15–55%, $100–400K, SL -40%), <b>🚨 Wallet-First</b> (SL -40%).
+        Защита: после <b>1.65x</b> стоп подтягивается до <b>−15% (0.85x)</b>. Лестница: <b>50% на 2x</b> → <b>трейл −40% (пол 1.0x) до 4x</b> → <b>40% на 4x</b> → <b>хвост 10% (трейл −50%, пол 2.0x) до 10x</b>. Общий портфель SOL + BNB.
       </div>
       <div id="paper-stats"></div>
       <div id="paper-setups" style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 10px"></div>
@@ -4188,7 +4188,7 @@ function renderPaperTrader() {
 
   const cfg = p.config || {};
   if (metaEl) {
-    metaEl.textContent = `Старт $${cfg.startBankrollUsd || 1000} • Ставка $${cfg.betUsd || 20} • Макс ${cfg.maxActiveRisk || 20} в риске • Обновлено ${ago(p.updatedAt)}`;
+    metaEl.textContent = `Старт $${cfg.startBankrollUsd || 1000} • Ставка $${cfg.betUsd || 50} • Макс ${cfg.maxActiveRisk || 20} в риске • Обновлено ${ago(p.updatedAt)}`;
   }
 
   const pnlColor = (v) => v > 0 ? 'var(--success)' : v < 0 ? 'var(--danger)' : 'var(--fg-muted)';

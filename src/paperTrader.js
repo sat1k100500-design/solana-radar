@@ -6,7 +6,7 @@ const { getDexTokensBatch } = require('./providers');
 const { sendPaperOpenAlert, sendPaperEventAlert } = require('./telegram');
 
 const START_BANKROLL_USD = Number(process.env.PAPER_BANKROLL_USD || 1000);
-const BET_USD = Number(process.env.PAPER_BET_USD || 20);
+const BET_USD = Number(process.env.PAPER_BET_USD || 50);
 const MAX_ACTIVE_RISK = Number(process.env.PAPER_MAX_OPEN || 20);
 const MAX_TOTAL_OPEN = Number(process.env.PAPER_MAX_TOTAL_OPEN || 30);
 const COOLDOWN_MS = Number(process.env.PAPER_COOLDOWN_H || 24) * 3600 * 1000;
