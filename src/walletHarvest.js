@@ -139,13 +139,18 @@ function pendingWinners() {
     const prev = best.get(mint);
     if (!prev || x > prev.x) best.set(mint, { mint, symbol: symbol || '', source, x, bc: bc || prev?.bc || null });
   };
-  for (const r of db.prepare(`SELECT mint, symbol, bonding_curve, post_peak_mcap * 1.0 / signal_mcap AS x FROM curve_tokens
-    WHERE signal_at IS NOT NULL AND signal_mcap > 0 AND post_peak_mcap >= signal_mcap * 5`).all()) add(r.mint, r.symbol, 'curve', r.x, r.bonding_curve);
+  for (const r of db.prepare(`SELECT ct.mint, ct.symbol, ct.bonding_curve, ct.post_peak_mcap * 1.0 / ct.signal_mcap AS x, cm.invalid AS cm_invalid
+    FROM curve_tokens ct
+    LEFT JOIN curve_migrations cm ON cm.mint = ct.mint
+    WHERE ct.signal_at IS NOT NULL AND ct.signal_mcap > 0 AND ct.post_peak_mcap >= ct.signal_mcap * 5`).all()) {
+    if (r.cm_invalid && /нарисован|ханипот|один кошелёк|нет ликвидности/i.test(String(r.cm_invalid))) continue;
+    add(r.mint, r.symbol, 'curve', r.x, r.bonding_curve);
+  }
   for (const r of db.prepare(`SELECT mint, symbol, MAX(max_x) AS x FROM signal_journal
     WHERE COALESCE(chain, 'solana') = 'solana' AND max_x >= 3 AND mint LIKE '%pump' GROUP BY mint`).all()) add(r.mint, r.symbol, 'journal', r.x);
   try {
     for (const r of db.prepare(`SELECT mint, symbol, MAX(COALESCE(peak_1h, 0), COALESCE(peak_6h, 0), COALESCE(peak_24h, 0)) * 1.0 / base_mcap AS x FROM curve_migrations
-      WHERE base_mcap > 0 AND MAX(COALESCE(peak_1h, 0), COALESCE(peak_6h, 0), COALESCE(peak_24h, 0)) >= base_mcap * 5 AND COALESCE(invalid, 0) = 0`).all()) add(r.mint, r.symbol, 'migration', r.x);
+      WHERE base_mcap > 0 AND MAX(COALESCE(peak_1h, 0), COALESCE(peak_6h, 0), COALESCE(peak_24h, 0)) >= base_mcap * 5 AND invalid IS NULL`).all()) add(r.mint, r.symbol, 'migration', r.x);
   } catch { /* older schema */ }
   return [...best.values()].sort((a, b) => b.x - a.x);
 }

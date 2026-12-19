@@ -16,12 +16,13 @@
 const { db } = require('./db');
 
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_curve_tokens_creator ON curve_tokens(creator)'); } catch { /* table may not exist yet */ }
-for (const col of ['hot_theme TEXT', 'junk TEXT', 'early_dump INTEGER', 'flags_at INTEGER', 'buy_share REAL', 'avg_trade REAL']) {
+for (const col of ['hot_theme TEXT', 'junk TEXT', 'early_dump INTEGER', 'flags_at INTEGER', 'buy_share REAL', 'avg_trade REAL', 'peak_post30m REAL']) {
   try { db.exec(`ALTER TABLE curve_migrations ADD COLUMN ${col}`); } catch { /* exists */ }
 }
 
 // Migrations after this moment were not part of the study → honest forward test
 const FLAGS_LIVE_AT = Date.parse('2026-12-15T06:10:00Z');
+const SURV30_LIVE_AT = Date.parse('2026-12-20T00:00:00Z');
 const HOT_WINDOW_MS = 48 * 3600_000;
 
 const STOP = new Set(['the', 'coin', 'token', 'official', 'and', 'for', 'sol', 'solana', 'pump', 'fun', 'meme', 'new', 'you', 'this', 'that', 'with', 'from', 'are', 'not', 'just', 'its', 'our', 'his', 'her', 'one', 'all', 'who', 'was', 'has', 'have', 'get', 'got', 'mr', 'dr', 'de', 'la', 'el', 'le']);
@@ -111,37 +112,56 @@ function backfillFlags(limit = 300) {
   return rows.length;
 }
 
-/** Group outcomes for the site: X from the migration price and from the first check (~2 min, a realistic entry). */
+/** Group outcomes for the site: X from the migration price and from realistic entry (~2m for early flags, 30m for 30m-survivor cohorts). */
 function getFlagsSnapshot(now = Date.now()) {
   const rows = db.prepare(`
-    SELECT mint, symbol, name, migrated_at, base_mcap, m_mcap, peak_1h, peak_6h, peak_24h, cur_mcap, ttm_min, dev_buy_sol,
+    SELECT mint, symbol, name, migrated_at, base_mcap, m_mcap, m_liq, mcap_30m,
+           peak_1h, peak_6h, peak_24h, peak_at, peak_post30m, cur_mcap, ttm_min, dev_buy_sol,
            hot_theme, junk, early_dump, buy_share, avg_trade
     FROM curve_migrations
     WHERE invalid IS NULL AND m_checked_at IS NOT NULL AND flags_at IS NOT NULL AND base_mcap > 0 AND migrated_at >= ?
   `).all(now - 14 * 86400_000).map((r) => {
     const peak = Math.max(Number(r.peak_1h || 0), Number(r.peak_6h || 0), Number(r.peak_24h || 0));
-    return { ...r, peak, x: peak / r.base_mcap, xM: r.m_mcap > 0 ? peak / r.m_mcap : null };
+    const m30 = Number(r.mcap_30m || 0);
+    // Honest post-30m upside (zero look-ahead): use peak_post30m when recorded; for older rows require peak_at > +30m
+    const post30Peak = Number(r.peak_post30m || 0) > 0
+      ? Number(r.peak_post30m)
+      : (Number(r.peak_at || 0) > Number(r.migrated_at) + 30 * 60_000 ? peak : Number(r.cur_mcap || 0));
+    const x30 = m30 > 0 ? Math.max(post30Peak, m30) / m30 : null;
+    const x30FromBase = m30 > 0 && r.base_mcap > 0 ? m30 / r.base_mcap : null;
+    const surv30 = r.early_dump === 0 && x30FromBase != null && x30FromBase >= 3;
+    const surv30Liq = surv30 && Number(r.m_liq || 0) >= 15000;
+    return {
+      ...r, peak, x: peak / r.base_mcap, xM: r.m_mcap > 0 ? peak / r.m_mcap : null,
+      x30, x30FromBase, surv30, surv30Liq
+    };
   });
   const matured = rows.filter((r) => r.migrated_at <= now - 24 * 3600_000);
   const groups = [
-    ['all', 'Все миграции', () => true],
-    ['hot', 'Горячая тема', (r) => Boolean(r.hot_theme)],
-    ['hotClean', 'Горячая тема, без мусора, не слил', (r) => Boolean(r.hot_theme) && !r.junk && r.early_dump === 0],
-    ['clean', 'Без мусора и не слил к 2-й мин', (r) => r.junk === '' && r.early_dump === 0],
-    ['junk', 'Мусор (любая причина)', (r) => Boolean(r.junk)],
-    ['dump', 'Слил к 2-й минуте (<0.8x)', (r) => r.early_dump === 1]
+    ['all', 'Все миграции', () => true, 'xM', FLAGS_LIVE_AT],
+    ['surv30', 'Выжил 30м (≥3x, не слил)', (r) => r.surv30, 'x30', SURV30_LIVE_AT],
+    ['surv30Liq', 'Выжил 30м (≥3x, ликв ≥$15K)', (r) => r.surv30Liq, 'x30', SURV30_LIVE_AT],
+    ['hot', 'Горячая тема', (r) => Boolean(r.hot_theme), 'xM', FLAGS_LIVE_AT],
+    ['hotClean', 'Горячая тема, без мусора, не слил', (r) => Boolean(r.hot_theme) && !r.junk && r.early_dump === 0, 'xM', FLAGS_LIVE_AT],
+    ['clean', 'Без мусора и не слил к 2-й мин', (r) => r.junk === '' && r.early_dump === 0, 'xM', FLAGS_LIVE_AT],
+    ['junk', 'Мусор (любая причина)', (r) => Boolean(r.junk), 'xM', FLAGS_LIVE_AT],
+    ['dump', 'Слил к 2-й минуте (<0.8x)', (r) => r.early_dump === 1, 'xM', FLAGS_LIVE_AT]
   ];
-  const stat = (list) => {
+  const stat = (list, entryKey = 'xM') => {
     const n = list.length;
     const p = (f) => (n ? Number(((100 * list.filter(f).length) / n).toFixed(1)) : null);
-    const m = list.filter((r) => r.xM != null);
-    const pm = (t) => (m.length ? Number(((100 * m.filter((r) => r.xM >= t).length) / m.length).toFixed(1)) : null);
-    return { n, x2: p((r) => r.x >= 2), x3: p((r) => r.x >= 3), x5: p((r) => r.x >= 5), x10: p((r) => r.x >= 10), real3: pm(3), real5: pm(5) };
+    const m = list.filter((r) => r[entryKey] != null);
+    const pm = (t) => (m.length ? Number(((100 * m.filter((r) => r[entryKey] >= t).length) / m.length).toFixed(1)) : null);
+    return {
+      n, x2: p((r) => r.x >= 2), x3: p((r) => r.x >= 3), x5: p((r) => r.x >= 5), x10: p((r) => r.x >= 10), x50: p((r) => r.x >= 50),
+      real2: pm(2), real3: pm(3), real5: pm(5)
+    };
   };
-  const table = groups.map(([key, label, f]) => ({
+  const table = groups.map(([key, label, f, entryKey, liveAt]) => ({
     key, label,
-    all: stat(matured.filter(f)),
-    forward: stat(matured.filter((r) => r.migrated_at >= FLAGS_LIVE_AT).filter(f)) // not part of the study
+    entryMode: entryKey === 'x30' ? '30m' : '2m',
+    all: stat(matured.filter(f), entryKey),
+    forward: stat(matured.filter((r) => r.migrated_at >= liveAt).filter(f), entryKey) // not part of the study
   }));
   const recent = rows
     .filter((r) => r.migrated_at >= now - 6 * 3600_000)
@@ -150,10 +170,15 @@ function getFlagsSnapshot(now = Date.now()) {
     .map((r) => ({
       mint: r.mint, symbol: r.symbol, name: r.name, migratedAt: r.migrated_at, ttmMin: r.ttm_min != null ? Number(Number(r.ttm_min).toFixed(1)) : null,
       devBuySol: r.dev_buy_sol, buyShare: r.buy_share, avgTrade: r.avg_trade, hotTheme: r.hot_theme, junk: r.junk, earlyDump: r.early_dump,
+      liq: r.m_liq ? Math.round(r.m_liq) : null,
+      mcap30m: r.mcap_30m ? Math.round(r.mcap_30m) : null,
+      x30Base: r.x30FromBase != null ? Number(r.x30FromBase.toFixed(1)) : null,
+      surv30: r.surv30,
+      surv30Liq: r.surv30Liq,
       baseMcap: Math.round(r.base_mcap), firstMcap: Math.round(r.m_mcap || 0), peakMcap: Math.round(r.peak), curMcap: Math.round(r.cur_mcap || 0),
       maxX: Number(r.x.toFixed(2))
     }));
-  return { liveSince: FLAGS_LIVE_AT, table, recent };
+  return { liveSince: FLAGS_LIVE_AT, surv30LiveSince: SURV30_LIVE_AT, table, recent };
 }
 
-module.exports = { computeFlags, backfillFlags, getFlagsSnapshot, hotThemeFor, themeWords, FLAGS_LIVE_AT };
+module.exports = { computeFlags, backfillFlags, getFlagsSnapshot, hotThemeFor, themeWords, FLAGS_LIVE_AT, SURV30_LIVE_AT };

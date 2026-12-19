@@ -199,8 +199,13 @@ db.exec(`
     down_sec INTEGER DEFAULT 0, reconnects INTEGER DEFAULT 0, last_msg_at INTEGER
   );
 `);
-for (const col of ['pair_created_at INTEGER', 'invalid TEXT', 'e5_json TEXT', 'e15_json TEXT', 'launch_src TEXT']) {
+for (const col of ['pair_created_at INTEGER', 'invalid TEXT', 'e5_json TEXT', 'e15_json TEXT', 'launch_src TEXT', 'peak_post30m REAL']) {
   try { db.exec(`ALTER TABLE curve_migrations ADD COLUMN ${col}`); } catch { /* exists */ }
+}
+
+/** True when curve_migrations.invalid flags a fake/painted MCap, honeypot, or single-holder pool (must be excluded from curve_tokens stats & Top-10). */
+function isFakeCurveInvalid(reason) {
+  return Boolean(reason && /нарисован|ханипот|один кошелёк|нет ликвидности/i.test(String(reason)));
 }
 
 /**
@@ -545,6 +550,11 @@ async function pollCurve() {
       if (r.signal_at && mcap > 500_000 && t.vol5m < 50 && (t.buys5m + t.sells5m) <= 2 && prevMcap > 0 && mcap > prevMcap * 5) {
         continue;
       }
+      // Painted-MCap guard matching curve_migrations (<3% liquidity of market cap after migration)
+      const liqUsd = Number(pair.liquidity?.usd || 0);
+      if (r.signal_at && migrated && mcap > 0 && liqUsd > 0 && liqUsd / mcap < 0.03) {
+        continue;
+      }
       for (const [col, minAge] of [['e5_json', 5], ['e15_json', 14]]) {
         if (!r[col] && ageMin >= minAge && ageMin < minAge + 10) {
           const snap = JSON.stringify({ age: Number(ageMin.toFixed(1)), mcap: Math.round(mcap), prog: t.progress, b5: t.buys5m, s5: t.sells5m,
@@ -738,6 +748,7 @@ async function pollMigrations() {
       if (age <= 3600_000) u.peak_1h = Math.max(Number(r.peak_1h || 0), mcap);
       if (age <= 6 * 3600_000) u.peak_6h = Math.max(Number(r.peak_6h || 0), Number(u.peak_1h || 0), mcap);
       u.peak_24h = Math.max(Number(r.peak_24h || 0), Number(u.peak_6h || 0), mcap);
+      if (age >= 30 * 60_000) u.peak_post30m = Math.max(Number(r.peak_post30m || 0), mcap);
       if (mcap > prevPeak) u.peak_at = now;
       u.min_mcap = Number(r.min_mcap || 0) > 0 ? Math.min(Number(r.min_mcap), mcap || Infinity) : mcap;
       if (u.m_checked_at && !u.invalid) {
@@ -830,7 +841,16 @@ function getCurveSnapshot() {
   }));
 
   // All calls, no LIMIT: LIMIT 400 silently dropped the oldest calls (incl. the best ones) from the top-10 and stats.
-  const calledRows = db.prepare('SELECT * FROM curve_tokens WHERE signal_at IS NOT NULL ORDER BY signal_at DESC').all();
+  // Exclude fake/painted-MCap and honeypot tokens flagged by curve_migrations (e.g. rock 491x, Gem 436x).
+  const allCalledRows = db.prepare(`
+    SELECT c.*, cm.invalid AS mig_invalid
+    FROM curve_tokens c
+    LEFT JOIN curve_migrations cm ON cm.mint = c.mint
+    WHERE c.signal_at IS NOT NULL
+    ORDER BY c.signal_at DESC
+  `).all();
+  const calledRows = allCalledRows.filter((r) => !isFakeCurveInvalid(r.mig_invalid));
+  const excludedFake = allCalledRows.length - calledRows.length;
   const calls = calledRows.map((r) => {
     const v = curveVerdict(r);
     return {
@@ -862,6 +882,7 @@ function getCurveSnapshot() {
     params: P,
     stats: {
       total: calls.length,
+      excludedFake,
       matured: n,
       pctMigrated: pct((c) => Boolean(c.migratedAt)),
       pct2x: pct((c) => c.maxX >= 2),
@@ -883,12 +904,14 @@ function getCurveSnapshot() {
 function getFunderStats(now = Date.now()) {
   const rows = db.prepare(`
     SELECT h.funder, h.mint, h.buyers_funded, h.total_pct, h.is_creator, h.seen_at,
-      c.symbol, c.signal_at, c.signal_mcap, c.post_peak_mcap, c.post_cur_mcap, c.migrated_at
+      c.symbol, c.signal_at, c.signal_mcap, c.post_peak_mcap, c.post_cur_mcap, c.migrated_at,
+      cm.invalid AS mig_invalid
     FROM early_funder_hits h
     JOIN curve_tokens c ON c.mint = h.mint
+    LEFT JOIN curve_migrations cm ON cm.mint = h.mint
     WHERE h.seen_at >= ?
     ORDER BY h.seen_at DESC
-  `).all(now - 30 * 86400_000);
+  `).all(now - 30 * 86400_000).filter((r) => !isFakeCurveInvalid(r.mig_invalid));
 
   const byFunder = new Map();
   const seenMints = new Set();

@@ -1693,8 +1693,8 @@
       <details style="margin-top:6px"><summary class="text-muted" style="cursor:pointer;font-size:12px">Параметры фильтра</summary><div id="curve-params" style="font-size:12px;line-height:1.6;padding-top:6px"></div></details>
     </div>
     <div class="panel" id="mig-profile-panel">
-      <div class="panel-header"><div class="panel-title">🧭 Профиль миграции — горячие темы и мусор</div></div>
-      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Признаки из исследования 2 610 миграций (9–15 дек). <b>Горячая тема</b> — в названии есть слово из токена, который уже сделал 5x+ за последние 48 ч (его пик был раньше этой миграции). <b>Мусор</b> — на кривой покупок &lt;55% или средняя сделка &lt;$3 (боты), дев купил 0.01–0.5 SOL, −90% в первые 5 мин, серийный дев (20+ запусков за 3 дня), uxento. <b>Слил</b> — через ~2 мин после миграции уже ниже 0.8x. «Реальный вход» — X от цены на первой проверке (~2 мин). «Вперёд» — только миграции после исследования: честная проверка. Только статистика, без Telegram.</div>
+      <div class="panel-header"><div class="panel-title">🧭 Профиль миграции — горячие темы, выжившие 30м и мусор</div></div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Признаки из исследования миграций. <b>Выжил 30м</b> — не слил к 2-й мин и держит ≥3x на 30-й мин (отдельно с ликвидностью ≥$15K); для этих строк «Реальный вход» честно считается от цены на 30-й мин (без заглядывания вперёд). <b>Горячая тема</b> — в названии есть слово из токена, который уже сделал 5x+ за последние 48 ч. <b>Мусор</b> — на кривой покупок &lt;55% или средняя сделка &lt;$3 (боты), дев купил 0.01–0.5 SOL, −90% в первые 5 мин, серийный дев (20+ запусков за 3 дня), uxento. <b>Слил</b> — через ~2 мин после миграции уже ниже 0.8x. «Вперёд» — только миграции после старта фактора: честная проверка. Только статистика, без Telegram.</div>
       <div class="tbl-wrap">
         <table>
           <thead><tr><th>Группа</th><th>Миграций</th><th>5x / 10x</th><th>Реальный вход 3x / 5x</th><th>Вперёд: n • 5x • вход 3x</th></tr></thead>
@@ -1714,7 +1714,7 @@
     </div>
     <div class="panel">
       <div class="panel-header"><div class="panel-title">🏆 Топ-10 наших находок</div></div>
-      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Лучшие сигналы кривой за всё время трекинга: X от капы в момент сигнала до пика (минутные замеры).</div>
+      <div class="text-muted" style="font-size:12px;line-height:1.5;padding:0 0 6px">Лучшие чистые сигналы кривой за всё время трекинга: X от капы в момент сигнала до пика (нарисованная капа с ликв. &lt;3% и ханипоты исключены).</div>
       <div class="tbl-wrap">
         <table>
           <thead><tr><th>#</th><th>Токен</th><th>Сигнал</th><th>Вход</th><th>Пик → X</th><th>Сейчас</th></tr></thead>
@@ -4834,21 +4834,25 @@ function renderMigProfile(cv) {
   tb.innerHTML = (pr.table || []).map((g) => {
     const a = g.all || {};
     const f = g.forward || {};
-    const strong = g.key === 'hotClean' || g.key === 'clean';
+    const is30 = g.entryMode === '30m';
+    const strong = g.key === 'hotClean' || g.key === 'clean' || g.key === 'surv30' || g.key === 'surv30Liq';
     const weak = g.key === 'junk' || g.key === 'dump';
+    const sub50 = a.x50 ? `<div class="text-muted" style="font-size:10px">50x+: ${v(a.x50)}</div>` : '';
+    const subReal = is30 ? `<div class="text-muted" style="font-size:10px">от 30м • 2x+: ${v(a.real2)}</div>` : '';
     return `<tr>
       <td style="font-weight:${strong ? 700 : 500};color:${weak ? 'var(--danger)' : strong ? 'var(--success)' : 'inherit'}">${curveEsc(g.label)}</td>
       <td class="mono">${a.n ?? 0}</td>
-      <td class="mono">${v(a.x5)} / ${v(a.x10)}</td>
-      <td class="mono">${v(a.real3)} / ${v(a.real5)}</td>
+      <td class="mono">${v(a.x5)} / ${v(a.x10)}${sub50}</td>
+      <td class="mono">${v(a.real3)} / ${v(a.real5)}${subReal}</td>
       <td class="mono" style="font-size:11px">${f.n || 0} • ${v(f.x5)} • ${v(f.real3)}</td>
     </tr>`;
   }).join('');
   const rec = pr.recent || [];
   const cnt = document.getElementById('mig-profile-recent-cnt');
-  if (cnt) cnt.textContent = `(${rec.length}, горячих: ${rec.filter((r) => r.hotTheme).length})`;
+  if (cnt) cnt.textContent = `(${rec.length}, горячих: ${rec.filter((r) => r.hotTheme).length}, 30м ≥3x: ${rec.filter((r) => r.surv30).length})`;
   rl.innerHTML = rec.length ? rec.map((r) => {
     const tags = [];
+    if (r.surv30) tags.push(`<span class="badge b-rev" title="Держал ${r.x30Base || '?'}x на 30-й мин${r.liq ? ', ликв $' + Math.round(r.liq / 1000) + 'K' : ''}">🛡 30м ${r.x30Base != null ? r.x30Base + 'x' : '≥3x'}${r.surv30Liq ? ' • ≥$15K' : ''}</span>`);
     if (r.hotTheme) tags.push(`<span class="badge b-wallet">🔥 ${curveEsc(r.hotTheme)}</span>`);
     if (r.junk) tags.push(`<span class="badge b-danger" title="${curveEsc(r.junk)}">мусор: ${curveEsc(r.junk.split(';')[0])}${r.junk.includes(';') ? '…' : ''}</span>`);
     if (r.earlyDump === 1) tags.push('<span class="badge b-danger">слил к 2-й мин</span>');
