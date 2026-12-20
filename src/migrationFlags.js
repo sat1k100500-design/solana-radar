@@ -16,13 +16,54 @@
 const { db } = require('./db');
 
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_curve_tokens_creator ON curve_tokens(creator)'); } catch { /* table may not exist yet */ }
-for (const col of ['hot_theme TEXT', 'junk TEXT', 'early_dump INTEGER', 'flags_at INTEGER', 'buy_share REAL', 'avg_trade REAL', 'peak_post30m REAL']) {
+for (const col of ['hot_theme TEXT', 'junk TEXT', 'early_dump INTEGER', 'flags_at INTEGER', 'buy_share REAL', 'avg_trade REAL', 'peak_post30m REAL', 'supply REAL']) {
   try { db.exec(`ALTER TABLE curve_migrations ADD COLUMN ${col}`); } catch { /* exists */ }
 }
 
 // Migrations after this moment were not part of the study → honest forward test
 const FLAGS_LIVE_AT = Date.parse('2026-12-15T06:10:00Z');
 const SURV30_LIVE_AT = Date.parse('2026-12-20T00:00:00Z');
+// 2026-12-20 recheck (4,685 migrations): quick curve (<1 min) + buys ≥1.4× sells at the first check made 5x in 35% / 42%
+// (study / forward) vs 12–13% for real graduations; forward for this row starts after that study
+const PROFILE_LIVE_AT = Date.parse('2026-12-21T00:00:00Z');
+const INSTA_BS_MIN = 1.4;
+
+// 2B launches: an extra billion goes to one wallet and is dumped into the pool within ~2 min of migration. 2026-12-20:
+// 1,674 of 4,688 migrations (36%), 99% had <$1K liquidity at the first check, none reached 5x. They made the junk /
+// early-dump flags look stronger than they are, so they are excluded like hand-made pools (curve-call stats keep them).
+const BIG_SUPPLY = 1.05e9;
+const BIG_SUPPLY_REASON = 'супплай 2 млрд: лишний миллиард слит в пул';
+const SUPPLY_RPC = 'https://api.mainnet-beta.solana.com';
+let supplyBusy = false;
+/** Mint supply (u64 @36, decimals @44) for unchecked migrations, 100 mints per free RPC call; newest first, then backfill. */
+async function checkSupplies(max = 200) {
+  if (supplyBusy) return 0;
+  supplyBusy = true;
+  try {
+    const rows = db.prepare('SELECT mint FROM curve_migrations WHERE supply IS NULL AND invalid IS NULL ORDER BY migrated_at DESC LIMIT ?').all(max);
+    const upd = db.prepare('UPDATE curve_migrations SET supply = ? WHERE mint = ?');
+    const drop = db.prepare('UPDATE curve_migrations SET supply = ?, invalid = ?, done = 1 WHERE mint = ?');
+    let big = 0;
+    for (let i = 0; i < rows.length; i += 100) {
+      const chunk = rows.slice(i, i + 100).map((r) => r.mint);
+      const res = await fetch(SUPPLY_RPC, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts',
+          params: [chunk, { encoding: 'base64', dataSlice: { offset: 36, length: 9 }, commitment: 'confirmed' }] })
+      });
+      const vals = (await res.json())?.result?.value;
+      if (!Array.isArray(vals)) break;
+      vals.forEach((acc, k) => {
+        const b = acc?.data?.[0] ? Buffer.from(acc.data[0], 'base64') : null;
+        const supply = b && b.length >= 9 ? Number(b.readBigUInt64LE(0)) / 10 ** b[8] : -1; // -1: no mint account, don't retry
+        if (supply > BIG_SUPPLY) { drop.run(supply, BIG_SUPPLY_REASON, chunk[k]); big++; } else upd.run(supply, chunk[k]);
+      });
+    }
+    return big;
+  } finally {
+    supplyBusy = false;
+  }
+}
 const HOT_WINDOW_MS = 48 * 3600_000;
 
 const STOP = new Set(['the', 'coin', 'token', 'official', 'and', 'for', 'sol', 'solana', 'pump', 'fun', 'meme', 'new', 'you', 'this', 'that', 'with', 'from', 'are', 'not', 'just', 'its', 'our', 'his', 'her', 'one', 'all', 'who', 'was', 'has', 'have', 'get', 'got', 'mr', 'dr', 'de', 'la', 'el', 'le']);
@@ -117,7 +158,7 @@ function getFlagsSnapshot(now = Date.now()) {
   const rows = db.prepare(`
     SELECT mint, symbol, name, migrated_at, base_mcap, m_mcap, m_liq, mcap_30m,
            peak_1h, peak_6h, peak_24h, peak_at, peak_post30m, cur_mcap, ttm_min, dev_buy_sol,
-           hot_theme, junk, early_dump, buy_share, avg_trade
+           hot_theme, junk, early_dump, buy_share, avg_trade, m_buys5m, m_sells5m
     FROM curve_migrations
     WHERE invalid IS NULL AND m_checked_at IS NOT NULL AND flags_at IS NOT NULL AND base_mcap > 0 AND migrated_at >= ?
   `).all(now - 14 * 86400_000).map((r) => {
@@ -131,14 +172,18 @@ function getFlagsSnapshot(now = Date.now()) {
     const x30FromBase = m30 > 0 && r.base_mcap > 0 ? m30 / r.base_mcap : null;
     const surv30 = r.early_dump === 0 && x30FromBase != null && x30FromBase >= 3;
     const surv30Liq = surv30 && Number(r.m_liq || 0) >= 15000;
+    // Buys / sells in the PumpSwap pair at the first check (~2 min after migration)
+    const bs = Number(r.m_sells5m) > 0 ? Number(r.m_buys5m || 0) / Number(r.m_sells5m) : (Number(r.m_buys5m) > 0 ? 99 : null);
+    const instaBuyers = r.ttm_min != null && Number(r.ttm_min) < 1 && bs != null && bs >= INSTA_BS_MIN;
     return {
       ...r, peak, x: peak / r.base_mcap, xM: r.m_mcap > 0 ? peak / r.m_mcap : null,
-      x30, x30FromBase, surv30, surv30Liq
+      x30, x30FromBase, surv30, surv30Liq, bs, instaBuyers
     };
   });
   const matured = rows.filter((r) => r.migrated_at <= now - 24 * 3600_000);
   const groups = [
     ['all', 'Все миграции', () => true, 'xM', FLAGS_LIVE_AT],
+    ['instaBuyers', 'Мгновенная кривая + покупки ≥1.4× продаж', (r) => r.instaBuyers, 'xM', PROFILE_LIVE_AT],
     ['surv30', 'Выжил 30м (≥3x, не слил)', (r) => r.surv30, 'x30', SURV30_LIVE_AT],
     ['surv30Liq', 'Выжил 30м (≥3x, ликв ≥$15K)', (r) => r.surv30Liq, 'x30', SURV30_LIVE_AT],
     ['hot', 'Горячая тема', (r) => Boolean(r.hot_theme), 'xM', FLAGS_LIVE_AT],
@@ -175,10 +220,13 @@ function getFlagsSnapshot(now = Date.now()) {
       x30Base: r.x30FromBase != null ? Number(r.x30FromBase.toFixed(1)) : null,
       surv30: r.surv30,
       surv30Liq: r.surv30Liq,
+      bs: r.bs != null ? Number(r.bs.toFixed(2)) : null,
+      instaBuyers: r.instaBuyers,
       baseMcap: Math.round(r.base_mcap), firstMcap: Math.round(r.m_mcap || 0), peakMcap: Math.round(r.peak), curMcap: Math.round(r.cur_mcap || 0),
       maxX: Number(r.x.toFixed(2))
     }));
-  return { liveSince: FLAGS_LIVE_AT, surv30LiveSince: SURV30_LIVE_AT, table, recent };
+  const bigSupply24h = db.prepare('SELECT COUNT(*) AS c FROM curve_migrations WHERE invalid = ? AND migrated_at >= ?').get(BIG_SUPPLY_REASON, now - 24 * 3600_000).c;
+  return { liveSince: FLAGS_LIVE_AT, surv30LiveSince: SURV30_LIVE_AT, profileLiveSince: PROFILE_LIVE_AT, bigSupply24h, table, recent };
 }
 
-module.exports = { computeFlags, backfillFlags, getFlagsSnapshot, hotThemeFor, themeWords, FLAGS_LIVE_AT, SURV30_LIVE_AT };
+module.exports = { computeFlags, backfillFlags, checkSupplies, getFlagsSnapshot, hotThemeFor, themeWords, FLAGS_LIVE_AT, SURV30_LIVE_AT };

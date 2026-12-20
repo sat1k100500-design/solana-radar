@@ -683,6 +683,8 @@ async function pollMigrations() {
     try { migrationPath.prunePaths(now); } catch { /* stats only */ }
     // Profile flags (hot theme / junk / early dump) — statistics only; also backfills older rows a batch at a time
     try { require('./migrationFlags').backfillFlags(200); } catch { /* stats only */ }
+    // 2B-supply launches are marked invalid (and no longer polled) as soon as their supply is read
+    try { await require('./migrationFlags').checkSupplies(200); } catch { /* stats only */ }
     // All open rows, no LIMIT: ~600–900 migrations are open at once (24h each), and a LIMIT 400 silently stopped
     // polling everything older than ~12–16h (so peak_24h / cur_mcap really ended there).
     const rows = db.prepare('SELECT * FROM curve_migrations WHERE done = 0 ORDER BY migrated_at DESC').all();
