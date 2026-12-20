@@ -314,7 +314,7 @@ function getSetupAnalytics() {
     const hasCleanPath = pts.length >= 2 && (Number(pts[0].ts) - Number(row.created_at)) / 60_000 <= PATH_LAG_MAX_MIN;
 
     const isRevival = c === 'solana' && ageH != null && ageH >= 336 && mcap >= 100_000 && mcap <= 850_000 && dd <= 55;
-    const isMaturePullback = c === 'solana' && !isRevival && ageH != null && ageH >= 3 && dd >= 15 && dd <= 55 && mcap >= 100_000 && mcap <= 650_000 && (cvd <= 0 || cvd >= 48);
+    const isMaturePullback = c === 'solana' && !isRevival && ageH != null && ageH >= 3 && ageH < 48 && dd >= 15 && dd <= 55 && mcap >= 100_000 && mcap <= 650_000 && (cvd <= 0 || cvd >= 48);
     const isMaturePullbackCore = isMaturePullback && mcap >= 150_000 && mcap <= 600_000;
     const isWalletFirst = c === 'solana' && !isRevival && smart >= 2 && mcap >= 40_000 && mcap <= 850_000 && (cvd <= 0 || cvd >= 48);
     const isFresh = c === 'solana' && ageH != null && ageH < 3;
@@ -349,9 +349,9 @@ function getSetupAnalytics() {
       id: 'sol_mature_pullback',
       chain: 'solana',
       icon: '🔥',
-      label: 'SOL Зрелый откат (3ч–14д)',
-      shortLabel: 'Зрелый откат 3ч–14д',
-      rule: '3ч–14д (без 14d+), $100–650K, DD 15–55%, SL -40%',
+      label: 'SOL Откат (3–48ч)',
+      shortLabel: 'Откат 3–48ч',
+      rule: '3–48ч (до 6ч = Первый откат), $100–650K, DD 15–55%, SL -40%',
       badge: 'TEST',
       slPct: 0.40,
       items: rows.filter((x) => x.isMaturePullback)
@@ -362,7 +362,7 @@ function getSetupAnalytics() {
       icon: '🎯',
       label: 'Откат ядро ($150–600K)',
       shortLabel: 'Откат $150–600K',
-      rule: '3ч–14д, $150–600K, DD 15–55%, SL -40%',
+      rule: '3–48ч, $150–600K, DD 15–55%, SL -40%',
       badge: 'CORE',
       slPct: 0.40,
       items: rows.filter((x) => x.isMaturePullbackCore)

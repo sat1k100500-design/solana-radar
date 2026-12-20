@@ -35,6 +35,10 @@ const PRE_TP1_PROTECT_TRIGGER_X = Number(process.env.PAPER_PROTECT_TRIGGER_X || 
 const PRE_TP1_PROTECT_FLOOR_X = Number(process.env.PAPER_PROTECT_FLOOR_X || 0.85);
 const MATURE_MIN_SCORE = Number(process.env.PAPER_MATURE_MIN_SCORE || 80);
 const MATURE_MAX_MCAP = Number(process.env.PAPER_MATURE_MAX_MCAP || 400_000);
+// Pair-age cap for the pullback setup. Paper 12-14..12-20 (20 closed): 3–6h 3/7 reached 2x, 6–48h 2/7, 2–14 days 0/6;
+// the journal backtest agrees (1–14d bucket is the worst). Older pairs are left to Воскрешение (14d+) / Спящий.
+const MATURE_MAX_AGE_H = Number(process.env.PAPER_MATURE_MAX_AGE_H || 48);
+const FIRST_PULLBACK_MAX_AGE_H = 6; // under 6h the "pullback" is the first dip after the first wave
 const SLEEPER_MIN_PEAK_MCAP = Number(process.env.PAPER_SLEEPER_MIN_PEAK || 250_000);
 const SLEEPER_MIN_MCAP = Number(process.env.PAPER_SLEEPER_MIN_MCAP || 40_000);
 const SLEEPER_MAX_MCAP = Number(process.env.PAPER_SLEEPER_MAX_MCAP || 150_000);
@@ -168,18 +172,19 @@ function classifyPaperSetup(cand) {
     return { id: 'sol_wallet_first', label: '🚨 Wallet-First', slPct: 0.40 };
   }
 
-  // 3. Solana Mature Pullback (3h–14d, DD 15-55%, $100K-<$400K, Score >=80) -> SL -40%
+  // 3. Solana Pullback (3h–48h, DD 15-55%, $100K-<$400K, Score >=80) -> SL -40%
   if (
     c === 'solana' &&
     !isVeteranRevival &&
-    ageHours >= 3 && ageHours < 336 &&
+    ageHours >= 3 && ageHours < MATURE_MAX_AGE_H &&
     dd >= 15 && dd <= 55 &&
     mcap >= 100000 && mcap < MATURE_MAX_MCAP &&
     score >= MATURE_MIN_SCORE &&
     (cvd <= 0 || cvd >= 48) &&
     vol1h >= 12000
   ) {
-    return { id: 'sol_mature_pullback', label: '🔥 Зрелый откат', slPct: 0.40 };
+    const label = ageHours < FIRST_PULLBACK_MAX_AGE_H ? '🌊 Первый откат' : '🔥 Зрелый откат';
+    return { id: 'sol_mature_pullback', label, slPct: 0.40 };
   }
 
   // 4. BSC Early Smart (<$250K + >=2 smarts holding) -> SL -30%
