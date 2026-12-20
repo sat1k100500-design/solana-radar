@@ -158,7 +158,7 @@ function getFlagsSnapshot(now = Date.now()) {
   const rows = db.prepare(`
     SELECT mint, symbol, name, migrated_at, base_mcap, m_mcap, m_liq, mcap_30m,
            peak_1h, peak_6h, peak_24h, peak_at, peak_post30m, cur_mcap, ttm_min, dev_buy_sol,
-           hot_theme, junk, early_dump, buy_share, avg_trade, m_buys5m, m_sells5m
+           hot_theme, junk, early_dump, buy_share, avg_trade, m_buys5m, m_sells5m, mig_early_json, m_top10, m_top20, m_max_holder, m_pack_n, m_pack_pct
     FROM curve_migrations
     WHERE invalid IS NULL AND m_checked_at IS NOT NULL AND flags_at IS NOT NULL AND base_mcap > 0 AND migrated_at >= ?
   `).all(now - 14 * 86400_000).map((r) => {
@@ -221,6 +221,15 @@ function getFlagsSnapshot(now = Date.now()) {
       surv30: r.surv30,
       surv30Liq: r.surv30Liq,
       bs: r.bs != null ? Number(r.bs.toFixed(2)) : null,
+      holders: (() => {
+        const e = parse(r.mig_early_json);
+        const ok = e && !e.err && !e.truncated;
+        if (!ok && r.m_top20 == null) return null;
+        return {
+          early: ok ? e.earlyHoldPct ?? null : null, bundle: ok ? e.bundleHoldPct ?? null : null, dev: ok ? e.devHoldPct ?? null : null, lagSec: ok ? e.lagSec ?? null : null,
+          top20: r.m_top20 ?? null, maxHolder: r.m_max_holder ?? null, packN: r.m_pack_n ?? null, packPct: r.m_pack_pct ?? null
+        };
+      })(),
       instaBuyers: r.instaBuyers,
       baseMcap: Math.round(r.base_mcap), firstMcap: Math.round(r.m_mcap || 0), peakMcap: Math.round(r.peak), curMcap: Math.round(r.cur_mcap || 0),
       maxX: Number(r.x.toFixed(2))

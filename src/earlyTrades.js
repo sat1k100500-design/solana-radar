@@ -135,7 +135,7 @@ async function walletInfo(wallet, atMs) {
  * @param row  mint, bonding_curve, signal_at; creator (read from the create tx when missing); maxPages;
  *             holdings: true → also what the early wallets still hold now (journal / mid-cap signals)
  */
-async function collectEarly({ mint, bonding_curve: bondingCurve, creator: creatorIn, signal_at: signalAt, maxPages, holdings }) {
+async function collectEarly({ mint, bonding_curve: bondingCurve, creator: creatorIn, signal_at: signalAt, maxPages, holdings, skipWallets }) {
   const t0 = Date.now();
   let creator = creatorIn;
   const sigs = await curveSignatures(bondingCurve, maxPages);
@@ -185,7 +185,7 @@ async function collectEarly({ mint, bonding_curve: bondingCurve, creator: creato
 
   // Who the biggest early buyers are
   const wallets = [];
-  for (const [user, tok] of others.slice(0, WALLETS)) {
+  for (const [user, tok] of (skipWallets ? [] : others.slice(0, WALLETS))) {
     try { wallets.push({ pct: pct(tok), ...(await walletInfo(user, signalAt)) }); } catch { /* skip */ }
   }
   const funders = new Map();
@@ -245,7 +245,8 @@ function enqueueEarly(row, onDone) {
   const key = row.key || row.mint;
   if (queued.has(key) || !row.bonding_curve) return;
   queued.add(key);
-  queue.push({ row, onDone });
+  if (row.front) queue.unshift({ row, onDone }); // time-sensitive (holdings right after migration)
+  else queue.push({ row, onDone });
   if (!running) drain();
 }
 async function drain() {

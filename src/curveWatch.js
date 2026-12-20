@@ -199,7 +199,7 @@ db.exec(`
     down_sec INTEGER DEFAULT 0, reconnects INTEGER DEFAULT 0, last_msg_at INTEGER
   );
 `);
-for (const col of ['pair_created_at INTEGER', 'invalid TEXT', 'e5_json TEXT', 'e15_json TEXT', 'launch_src TEXT', 'peak_post30m REAL']) {
+for (const col of ['pair_created_at INTEGER', 'invalid TEXT', 'e5_json TEXT', 'e15_json TEXT', 'launch_src TEXT', 'peak_post30m REAL', 'mig_early_json TEXT', 'm_top20 REAL', 'm_pack_n INTEGER', 'm_pack_pct REAL']) {
   try { db.exec(`ALTER TABLE curve_migrations ADD COLUMN ${col}`); } catch { /* exists */ }
 }
 
@@ -663,7 +663,48 @@ async function checkMigrationHolders(mint, poolAddress, apiKey) {
   const circulating = Math.max(1, SUPPLY - burned);
   for (let i = 0; i < holders.length; i++) holders[i] = (holders[i] / circulating) * 100;
   if (!holders.length) return null;
-  return { top10: Number(holders.slice(0, 10).reduce((s, v) => s + v, 0).toFixed(1)), maxHolder: Number(Math.max(...holders).toFixed(1)) };
+  holders.sort((a, b) => b - a);
+  // "Packs": holders with near-identical balances (±3%). 2026-12-20: one-minute collapses were single sells by 12+ wallets
+  // holding near-identical amounts (FINGER: 12 × 0.6M), invisible in top-10 / max holder
+  let packN = 0;
+  let packPct = 0;
+  for (const b of holders) {
+    if (b < 0.05) continue;
+    const grp = holders.filter((v) => Math.abs(v / b - 1) <= 0.03);
+    const s = grp.reduce((x, y) => x + y, 0);
+    if (grp.length > packN || (grp.length === packN && s > packPct)) { packN = grp.length; packPct = s; }
+  }
+  return {
+    top10: Number(holders.slice(0, 10).reduce((s, v) => s + v, 0).toFixed(1)), maxHolder: Number(Math.max(...holders).toFixed(1)),
+    top20: Number(holders.slice(0, 20).reduce((s, v) => s + v, 0).toFixed(1)), packN, packPct: Number(packPct.toFixed(1))
+  };
+}
+
+/**
+ * 2026-12-20: about a third of real graduations fall >80% between two one-minute samples (median ~9 min after a 2-min entry):
+ * single sells by 12+ wallets holding near-identical amounts, or one wallet with ~60% of supply; top-10 / max holder miss most.
+ * For every real (1B-supply) migration, right after its first check: what the early curve buyers, the slot 0–2 bundle and the
+ * dev still hold (free RPC; top-20 and equal-size packs come from the Helius holder check). Statistics only: to test whether
+ * this predicts the collapse.
+ */
+function queueMigrationEarly(now) {
+  const rows = db.prepare(`
+    SELECT m.mint, m.migrated_at, m.pair_address, t.bonding_curve, t.creator
+    FROM curve_migrations m JOIN curve_tokens t ON t.mint = m.mint
+    WHERE m.migrated_at >= ? AND m.invalid IS NULL AND m.supply > 0 AND m.supply < 1.05e9 AND m.m_checked_at IS NOT NULL
+      AND m.mig_early_json IS NULL AND t.bonding_curve IS NOT NULL AND m.pair_address IS NOT NULL AND m.pair_address != ''
+  `).all(now - 6 * 60_000);
+  for (const r of rows) {
+    enqueueEarly({
+      mint: r.mint, bonding_curve: r.bonding_curve, creator: r.creator, signal_at: r.migrated_at, maxPages: 25,
+      holdings: true, skipWallets: true, front: true, key: 'm' + r.mint
+    }, (out) => {
+      const at = out?.holdCheckedAt || Date.now();
+      db.prepare('UPDATE curve_migrations SET mig_early_json = ? WHERE mint = ?')
+        .run(JSON.stringify({ ...out, lagSec: Math.round((at - r.migrated_at) / 1000) }), r.mint);
+    });
+  }
+  return rows.length;
 }
 
 let migBusy = false;
@@ -685,6 +726,7 @@ async function pollMigrations() {
     try { require('./migrationFlags').backfillFlags(200); } catch { /* stats only */ }
     // 2B-supply launches are marked invalid (and no longer polled) as soon as their supply is read
     try { await require('./migrationFlags').checkSupplies(200); } catch { /* stats only */ }
+    try { queueMigrationEarly(now); } catch { /* stats only */ }
     // All open rows, no LIMIT: ~600–900 migrations are open at once (24h each), and a LIMIT 400 silently stopped
     // polling everything older than ~12–16h (so peak_24h / cur_mcap really ended there).
     const rows = db.prepare('SELECT * FROM curve_migrations WHERE done = 0 ORDER BY migrated_at DESC').all();
@@ -738,7 +780,7 @@ async function pollMigrations() {
       if (!(Number(r.base_mcap) > 0) && solUsd > 0) u.base_mcap = MIG_MCAP_SOL * solUsd;
       if (!r.m_holders_checked && apiKey && age >= 180_000) {
         const h = await checkMigrationHolders(r.mint, pair.pairAddress || r.pair_address, apiKey);
-        if (h) Object.assign(u, { m_top10: h.top10, m_max_holder: h.maxHolder, m_holders_checked: 1 });
+        if (h) Object.assign(u, { m_top10: h.top10, m_max_holder: h.maxHolder, m_top20: h.top20, m_pack_n: h.packN, m_pack_pct: h.packPct, m_holders_checked: 1 });
       }
       if (r.mcap_30m == null && age >= 30 * 60_000) {
         Object.assign(u, { mcap_30m: mcap, buys1h_30m: Number(pair.txns?.h1?.buys || 0), sells1h_30m: Number(pair.txns?.h1?.sells || 0), vol1h_30m: Number(pair.volume?.h1 || 0) });
