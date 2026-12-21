@@ -72,6 +72,15 @@ function buildFullSnapshot() {
     try { sleepers = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.sleepers || null; } catch {}
   }
 
+  // Revival radar (PC runner only) — statistics on old coins waking up
+  let revival = null;
+  if (process.env.RADAR_RUNNER === 'local') {
+    try { revival = require('./revivalRadar').getRevivalSnapshot(); } catch {}
+  }
+  if (!revival) {
+    try { revival = JSON.parse(fs.readFileSync(SNAPSHOT_JSON_PATH, 'utf8'))?.revival || null; } catch {}
+  }
+
   // Live setup analytics (WR, R:R, PF, EV, PnL, age buckets) — uses full journal_path on PC runner
   let setupAnalytics = null;
   try {
@@ -102,6 +111,7 @@ function buildFullSnapshot() {
     journal: sol.journal,
     paper,
     sleepers,
+    revival,
     setupAnalytics,
     settings: {
       ...s,

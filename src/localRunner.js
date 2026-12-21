@@ -42,6 +42,7 @@ const { recordJournalPaths } = require('./journalPath');
 const { recordJournalBundles } = require('./journalBundle');
 const { startPaperMonitor, updatePaperPositions, purgeInvalidPaperTrades } = require('./paperTrader');
 const { runSleeperScan } = require('./sleeperRadar');
+const { startRevivalRadar } = require('./revivalRadar');
 
 const FAST_SEC = Number(process.env.RUNNER_FAST_SEC || 120);
 const SLOW_MIN = Number(process.env.RUNNER_SLOW_MIN || 12);
@@ -123,6 +124,8 @@ async function main() {
   if (process.env.RUNNER_BSC_CURVE !== '0') { startBscCurve(); log('bsc curve started (flap.sh + four.meme, statistics only)'); }
   if (process.env.RUNNER_WALLET_HUNT !== '0') { startWalletHarvest(); log('wallet hunt started (early buyers of our winners, free-RPC audit, promotes S/A to active wallets)'); }
   if (process.env.PAPER_TRADING !== '0') { startPaperMonitor(); log('paper trader started (top setups @ discovery, $20/trade, 30s live TP/SL monitor)'); }
+
+  if (process.env.RUNNER_REVIVAL !== '0') { startRevivalRadar(); log('revival radar started (own list of 14d+ coins, statistics only)'); }
 
   let cycle = 0;
   let lastSlow = 0;

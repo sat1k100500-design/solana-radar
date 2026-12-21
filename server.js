@@ -84,6 +84,8 @@ const server = http.createServer(async (req, res) => {
       try { paper = getPaperSnapshot({ forceInclude: true }); } catch {}
       let sleepers = null;
       try { sleepers = require('./src/sleeperRadar').getSleeperSnapshot(); } catch {}
+      let revival = null;
+      try { revival = require('./src/revivalRadar').getRevivalSnapshot(); } catch {}
       let setupAnalytics = null;
       try { setupAnalytics = getSetupAnalytics(); } catch {}
 
@@ -95,6 +97,7 @@ const server = http.createServer(async (req, res) => {
         journal,
         paper,
         sleepers,
+        revival,
         setupAnalytics,
         settings,
         logs,

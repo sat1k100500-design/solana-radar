@@ -56,6 +56,13 @@ function getDexHealth() {
 const DEX_MINT_TTL = 25_000;
 const dexMintCache = new Map(); // mint -> { pair|null, at }
 
+/** Pairs still held in the cache (any age): lets the revival radar pick up old coins other modules already met. */
+function peekDexPairs(chain) {
+  const out = [];
+  for (const [k, v] of dexMintCache) if (v.pair && k.startsWith(`${chain}:`)) out.push(v.pair);
+  return out;
+}
+
 async function getDexCandidateMints(chain = 'solana') {
   const c = normalizeChain(chain);
   const dexId = CHAIN_META[c]?.dexId || c;
@@ -759,6 +766,7 @@ module.exports = {
   getDexHealth,
   getDexCandidateMints,
   getDexTokensBatch,
+  peekDexPairs,
   sanitizeDexPair,
   effectivePairLiqUsd,
   getGeckoPools,
