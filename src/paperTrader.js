@@ -38,6 +38,10 @@ const MATURE_MAX_MCAP = Number(process.env.PAPER_MATURE_MAX_MCAP || 400_000);
 // Pair-age cap for the pullback setup. Paper 12-14..12-20 (20 closed): 3–6h 3/7 reached 2x, 6–48h 2/7, 2–14 days 0/6;
 // the journal backtest agrees (1–14d bucket is the worst). Older pairs are left to Воскрешение (14d+) / Спящий.
 const MATURE_MAX_AGE_H = Number(process.env.PAPER_MATURE_MAX_AGE_H || 48);
+// Setups that open no new paper trades; already open ones are still managed to the end and the journal keeps
+// recording the signals. Pullback paused 12-22: 23 closed, -14% per bet (-23% without the best trade).
+// PAPER_PAUSED_SETUPS= (empty) resumes everything.
+const PAUSED_SETUPS = new Set(String(process.env.PAPER_PAUSED_SETUPS ?? 'sol_mature_pullback').split(',').map((s) => s.trim()).filter(Boolean));
 const FIRST_PULLBACK_MAX_AGE_H = 6; // under 6h the "pullback" is the first dip after the first wave
 const SLEEPER_MIN_PEAK_MCAP = Number(process.env.PAPER_SLEEPER_MIN_PEAK || 250_000);
 const SLEEPER_MIN_MCAP = Number(process.env.PAPER_SLEEPER_MIN_MCAP || 40_000);
@@ -218,7 +222,7 @@ function getAvailableCashUsd() {
 function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) {
   if (!forceEnable && !isPaperEnabled()) return null;
   const setup = classifyPaperSetup(cand);
-  if (!setup) return null;
+  if (!setup || PAUSED_SETUPS.has(setup.id)) return null;
 
   const c = normalizeChain(cand.chain || 'solana');
   const mint = normalizeAddress(cand.mint, c);
@@ -929,6 +933,7 @@ function getPaperSnapshot({ forceInclude = false } = {}) {
     const cur = setupMap.get(t.setupId) || {
       id: t.setupId,
       label: t.setupLabel,
+      paused: PAUSED_SETUPS.has(t.setupId),
       total: 0,
       open: 0,
       closed: 0,
