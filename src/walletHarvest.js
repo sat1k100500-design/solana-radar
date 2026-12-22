@@ -21,6 +21,7 @@ const { tradesFromLogs, base58ToBytes } = require('./earlyTrades');
 const { pumpBondingCurve, findPda } = require('./journalBundle');
 const ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 const { pickPrimaryTrade, summarizeWalletTrades, classifyWallet } = require('./walletEngine');
+const { enrollCohort, nextCohortTarget, checkCohortWallet, getCohortSnapshot } = require('./walletCohort');
 
 const RPC_FULL = 'https://api.mainnet-beta.solana.com';
 const RPC_RECENT = 'https://solana-rpc.publicnode.com'; // keeps only ~24h of tx/signature history
@@ -34,6 +35,9 @@ const HARVEST_SAMPLE = 200; // curve txs parsed per winner, spread evenly over i
 const MIN_BUY_SOL = 0.2;
 const REAUDIT_MS = 24 * 3600_000;
 const HARVEST_EVERY_MS = 10 * 60_000;
+const HARVEST_MAX_TRIES = 5; // a winner lost to a rate limit is retried 2h, 4h, 6h, 8h later, not dropped
+const HARVEST_RETRY_MS = 2 * 3600_000;
+const PATIENT_WAITS_MS = [3000, 8000, 15_000, 30_000, 45_000]; // paging long histories: outwait the 429 window
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS wallet_harvest (
@@ -55,6 +59,7 @@ db.exec(`
     fwd_closed INTEGER, fwd_wins INTEGER, fwd_pnl_sol REAL, err TEXT
   );
 `);
+try { db.exec('ALTER TABLE wallet_harvest ADD COLUMN tries INTEGER'); } catch { /* exists */ }
 
 let rr = 0;
 const lastAtByUrl = { [RPC_FULL]: 0, [RPC_RECENT]: 0 };
@@ -73,16 +78,17 @@ async function rpcOn(url, method, params) {
   if (j.error) throw new Error(j.error.message || 'rpc error');
   return j.result;
 }
-async function rpc(method, params, { history = false } = {}) {
+async function rpc(method, params, { history = false, patient = false } = {}) {
   let err;
   const pool = history ? [RPC_FULL] : [RPC_RECENT, RPC_FULL];
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < (patient ? PATIENT_WAITS_MS.length + 1 : 4); attempt++) {
     const url = pool.length === 1 ? pool[0] : pool[(rr++) % pool.length];
     try {
       return await rpcOn(url, method, params);
     } catch (e) {
       err = e;
-      await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+      if (patient && attempt === PATIENT_WAITS_MS.length) break;
+      await new Promise((r) => setTimeout(r, patient ? PATIENT_WAITS_MS[attempt] : 900 * (attempt + 1)));
     }
   }
   throw err;
@@ -132,7 +138,12 @@ function rawTxToTrade(tx, address) {
 // ---------- 1. Harvest ----------
 
 function pendingWinners() {
-  const done = new Set(db.prepare('SELECT mint FROM wallet_harvest').all().map((r) => r.mint));
+  // RPC failures are not "done": they come back after a pause until HARVEST_MAX_TRIES
+  const now = Date.now();
+  const done = new Set(db.prepare('SELECT mint, err, tries, harvested_at FROM wallet_harvest').all()
+    .filter((r) => r.err == null || r.err === 'no curve' || r.err === 'no sigs' || (r.tries || 1) >= HARVEST_MAX_TRIES
+      || now - r.harvested_at < HARVEST_RETRY_MS * (r.tries || 1))
+    .map((r) => r.mint));
   const best = new Map();
   const add = (mint, symbol, source, x, bc) => {
     if (!mint || done.has(mint) || !(x > 0)) return;
@@ -162,7 +173,7 @@ async function harvestToken(w) {
   if (!bc) { ins.run(w.mint, w.symbol, w.source, w.x, Date.now(), 0, 0, 0, 0, 'no curve'); return; }
   // The curve's token vault (ATA of the bonding curve): every curve trade moves tokens through it and nothing
   // touches it after migration. The bonding-curve account itself keeps getting post-migration txs (40k+ for BEAT).
-  const info = await rpc('getAccountInfo', [w.mint, { encoding: 'base64', commitment: 'confirmed' }]);
+  const info = await rpc('getAccountInfo', [w.mint, { encoding: 'base64', commitment: 'confirmed' }], { patient: true });
   const tokenProgram = info?.value?.owner;
   const vault = tokenProgram ? findPda([base58ToBytes(bc), base58ToBytes(tokenProgram), base58ToBytes(w.mint)], ATA_PROGRAM) : null;
   const src = vault || bc;
@@ -173,7 +184,7 @@ async function harvestToken(w) {
     let before;
     let doneAll = false;
     for (let p = 0; p < HARVEST_PAGES; p++) {
-      const page = await rpc('getSignaturesForAddress', [addr, { limit: 1000, before, commitment: 'confirmed' }], { history: true });
+      const page = await rpc('getSignaturesForAddress', [addr, { limit: 1000, before, commitment: 'confirmed' }], { history: true, patient: true });
       res.push(...page);
       if (page.length < 1000) { doneAll = true; break; }
       before = page[page.length - 1].signature;
@@ -469,6 +480,12 @@ function repairPublicNodeTruncation() {
 
 async function step() {
   const now = Date.now();
+  // The wallet study is short and goes first; long harvests must not starve it or the audits
+  const cohort = nextCohortTarget();
+  if (cohort) {
+    try { await checkCohortWallet(cohort, { rpc, getTx, rawTxToTrade }); } catch (e) { st.errors++; st.lastErr = String(e?.message || e).slice(0, 120); }
+    return true;
+  }
   const target = nextAuditTarget();
   if (!target || now - lastHarvestAt >= HARVEST_EVERY_MS) {
     const w = pendingWinners()[0];
@@ -476,9 +493,12 @@ async function step() {
       lastHarvestAt = now;
       try { await harvestToken(w); st.harvests++; } catch (e) {
         st.errors++; st.lastErr = String(e?.message || e).slice(0, 120);
-        db.prepare(`INSERT OR REPLACE INTO wallet_harvest (mint, symbol, source, x, harvested_at, sigs, parsed, buyers, complete, err)
-          VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, ?)`).run(w.mint, w.symbol, w.source, w.x, now, st.lastErr);
+        const prev = db.prepare('SELECT tries FROM wallet_harvest WHERE mint = ?').get(w.mint);
+        const tries = prev ? (prev.tries || 1) + 1 : 1;
+        db.prepare(`INSERT OR REPLACE INTO wallet_harvest (mint, symbol, source, x, harvested_at, sigs, parsed, buyers, complete, err, tries)
+          VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?)`).run(w.mint, w.symbol, w.source, w.x, now, st.lastErr || 'error', tries);
       }
+      lastHarvestAt = Date.now(); // a long winner can take 8+ min: leave the audits their share
       return true;
     }
   }
@@ -500,6 +520,7 @@ function startWalletHarvest() {
   try { reclassifyAndSyncHuntWallets(); } catch (e) { st.lastErr = String(e?.message || e); }
   try { seedFromHelius(); } catch (e) { st.lastErr = String(e?.message || e); }
   try { seedManual(); } catch (e) { st.lastErr = String(e?.message || e); }
+  try { enrollCohort(); } catch (e) { st.lastErr = String(e?.message || e); }
   const loop = async () => {
     if (stopped) return;
     let busy = false;
@@ -552,6 +573,7 @@ function getWalletHuntSnapshot() {
     proposedA: a.a || 0,
     auditsSinceStart: st.audits,
     lastErr: st.lastErr,
+    cohort: getCohortSnapshot(),
     list
   };
 }

@@ -4050,6 +4050,11 @@ function renderWalletHunt() {
   statsEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;padding:2px 0 8px">' + kpis.map(([k, val]) =>
     `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><div class="text-muted" style="font-size:10px">${k}</div><div class="mono" style="font-weight:700;font-size:15px">${val ?? 0}</div></div>`
   ).join('') + '</div>';
+  const co = h.cohort;
+  if (co?.groups?.win && co.groups.lose) {
+    const line = (label, g) => `<div>${label}: проверено ${g.checked}/${g.total}, торговали ${g.active}${g.active ? ` • в плюсе <b>${g.profitable}</b> • медиана <b>${g.medianPnlSol > 0 ? '+' : ''}${Number(g.medianPnlSol).toFixed(1)} SOL</b> • равными ставками <b>${g.medianRoiPct > 0 ? '+' : ''}${g.medianRoiPct}%</b> на монету (${g.tokens} монет)` : ''}</div>`;
+    statsEl.innerHTML += `<div style="background:var(--seg-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:0 0 8px;font-size:12px;line-height:1.6"><b>Остаются ли прибыльные прибыльными?</b> <span class="text-muted">Только монеты, купленные после нашей проверки • замер ${co.round} из 2${co.round < 2 ? `, второй ${new Date(co.round2At).toLocaleDateString('ru-RU')}` : ''}</span>${line('💰 Были в плюсе', co.groups.win)}${line('📉 Были в минусе', co.groups.lose)}</div>`;
+  }
   const list = h.list || [];
   const pnl = (v) => v == null ? '—' : `<span style="font-weight:700;color:${v > 0 ? 'var(--success)' : v < 0 ? 'var(--danger)' : 'var(--fg-muted)'}">${v > 0 ? '+' : ''}${Number(v).toFixed(1)} SOL</span>`;
   el.innerHTML = list.length ? list.map((w) => {

@@ -567,6 +567,7 @@ function summarizeWalletTrades(items, { fromTs = 0 } = {}) {
     avgBetSol: buySizes.length ? Number((buySizes.reduce((a, b) => a + b, 0) / buySizes.length).toFixed(2)) : 0,
     winrate: closedRois.length ? Number(((winMultipliers.length / closedRois.length) * 100).toFixed(1)) : 0,
     wins: winMultipliers.length,
+    avgMult: closedRois.length ? Number((closedRois.reduce((a, b) => a + b, 0) / closedRois.length).toFixed(3)) : null,
     medianX: sortedWins.length ? Number(sortedWins[Math.floor(sortedWins.length / 2)].toFixed(2)) : 1.0,
     realizedPnlSol,
     closedCount: closedRois.length,
