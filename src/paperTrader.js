@@ -9,7 +9,15 @@ const START_BANKROLL_USD = Number(process.env.PAPER_BANKROLL_USD || 1000);
 const BET_USD = Number(process.env.PAPER_BET_USD || 50);
 const MAX_ACTIVE_RISK = Number(process.env.PAPER_MAX_OPEN || 20);
 const MAX_TOTAL_OPEN = Number(process.env.PAPER_MAX_TOTAL_OPEN || 30);
-const COOLDOWN_MS = Number(process.env.PAPER_COOLDOWN_H || 24) * 3600 * 1000;
+// Re-entry cooldowns counted from trade CLOSE (COALESCE(closed_at, opened_at)), across ALL setups:
+// - 7d after any closed trade (prevents same-wave re-entries like OpiumBird 7h / TWO 15h / SixM 72h);
+// - 14d after any 2x+ winner (prevents buying the top of a completed runner like Poppy #48);
+// - 30d ban after 2+ losing trades on the same mint within 30d (prevents 3-strike bleeds like TWO / SixM).
+const COOLDOWN_MS = Number(process.env.PAPER_COOLDOWN_H || 168) * 3600 * 1000;
+const WIN_COOLDOWN_MS = Number(process.env.PAPER_WIN_COOLDOWN_DAYS || 14) * 24 * 3600 * 1000;
+const LOSS_BAN_MS = Number(process.env.PAPER_LOSS_BAN_DAYS || 30) * 24 * 3600 * 1000;
+const REVIVAL_DORMANCY_MS = Number(process.env.PAPER_REVIVAL_DORMANCY_DAYS || 14) * 24 * 3600 * 1000;
+const REVIVAL_MAX_MCAP = Number(process.env.PAPER_REVIVAL_MAX_MCAP || 350_000);
 const MAX_SIGNAL_AGE_MIN = Number(process.env.PAPER_MAX_SIGNAL_AGE_MIN || 30);
 const MAX_MATURE_WAIT_MIN = Number(process.env.PAPER_MAX_MATURE_WAIT_MIN || 360);
 const ENTRY_SLIPPAGE = Number(process.env.PAPER_ENTRY_SLIPPAGE || 0.02);   // +2.0% entry slippage
@@ -38,16 +46,20 @@ const MATURE_MAX_MCAP = Number(process.env.PAPER_MATURE_MAX_MCAP || 400_000);
 // Pair-age cap for the pullback setup. Paper 12-14..12-20 (20 closed): 3–6h 3/7 reached 2x, 6–48h 2/7, 2–14 days 0/6;
 // the journal backtest agrees (1–14d bucket is the worst). Older pairs are left to Воскрешение (14d+) / Спящий.
 const MATURE_MAX_AGE_H = Number(process.env.PAPER_MATURE_MAX_AGE_H || 48);
-// Setups that open no new paper trades; already open ones are still managed to the end and the journal keeps
-// recording the signals. Pullback paused 12-22: 23 closed, -14% per bet (-23% without the best trade).
+// Setups that open no new paper trades; already open ones are still managed to the end and the journal /
+// sleeper_calls keep recording signals cleanly.
+// - sol_mature_pullback paused 12-22: 23 closed, -6.8% ROI (-14% per bet without top outlier).
+// - sol_sleeper paused 01-02: 26 closed, 4W/22L (15.4% WR), -$284.92 (-21.9% ROI); sleeper_calls 21% >=2x.
 // PAPER_PAUSED_SETUPS= (empty) resumes everything.
-const PAUSED_SETUPS = new Set(String(process.env.PAPER_PAUSED_SETUPS ?? 'sol_mature_pullback').split(',').map((s) => s.trim()).filter(Boolean));
+const PAUSED_SETUPS = new Set(String(process.env.PAPER_PAUSED_SETUPS ?? 'sol_mature_pullback,sol_sleeper').split(',').map((s) => s.trim()).filter(Boolean));
 const FIRST_PULLBACK_MAX_AGE_H = 6; // under 6h the "pullback" is the first dip after the first wave
 const SLEEPER_MIN_PEAK_MCAP = Number(process.env.PAPER_SLEEPER_MIN_PEAK || 250_000);
 const SLEEPER_MIN_MCAP = Number(process.env.PAPER_SLEEPER_MIN_MCAP || 40_000);
 const SLEEPER_MAX_MCAP = Number(process.env.PAPER_SLEEPER_MAX_MCAP || 150_000);
 const SLEEPER_MIN_LIQ = Number(process.env.PAPER_SLEEPER_MIN_LIQ || 20_000);
 const SLEEPER_MIN_VOL1H = Number(process.env.PAPER_SLEEPER_MIN_VOL1H || 8_000);
+const SLEEPER_MAX_CH1H = Number(process.env.PAPER_SLEEPER_MAX_CH1H || 45);
+const SLEEPER_MAX_FROM_LOW_X = Number(process.env.PAPER_SLEEPER_MAX_FROM_LOW_X || 3.0);
 const SLEEPER_SL_PCT = Number(process.env.PAPER_SLEEPER_SL_PCT || 0.40);
 // Moonbag (last 10% after TP2 4x): trailing stop -50% from peak, never below 2.0x. Most runners end <10% of their
 // peak, so an untrailed tail usually rode back to ~0; this locks >=2x on it and still lets it run toward 10x.
@@ -156,10 +168,13 @@ function classifyPaperSetup(cand) {
   if (vol6h > 0 && vol1h < (vol6h / 6) * 0.35 && vol1h < 35000) return null;
 
   // 1. Solana Veteran Revival (14d+ old cult waking up) -> SL -30%
+  // Study 01-02 (320 closed revival_events): $100–350K + ch1h>=0 -> 18.1% >=2x, +4.2% ROI30 (+8.7% ROI40);
+  // $350K+ -> 6.2% >=2x, -4.7% ROI (0/10 paper entries >$350K ever reached 2x).
   if (
     c === 'solana' &&
     isVeteranRevival &&
-    mcap >= 100000 && mcap <= 850000 &&
+    mcap >= 100000 && mcap <= REVIVAL_MAX_MCAP &&
+    ch1h >= 0 &&
     dd <= 55 &&
     score >= 65 &&
     (cvd <= 0 || cvd >= 40) &&
@@ -216,13 +231,69 @@ function getAvailableCashUsd() {
 }
 
 /**
- * Called immediately inside scanner.evaluateCandidate() at discovery time when status === 'ACTIVE'.
- * Executes a simulated $20 market buy with +2% slippage + 1% fee + $0.25 gas.
+ * Shared cross-setup anti-duplicate & re-entry guard for (chain, mint).
+ * Counts cooldown from trade CLOSE (COALESCE(closed_at, opened_at)), not opened_at.
  */
-function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) {
+function canReenterPaperMint(chain, mint, now = Date.now()) {
+  const rows = db.prepare(`
+    SELECT id, status, setup_id, opened_at, closed_at, fill_mcap, peak_mcap, tp1_hit, realized_usd, bet_usd
+    FROM paper_trades
+    WHERE chain = ? AND mint = ?
+    ORDER BY COALESCE(closed_at, opened_at) DESC, opened_at DESC
+  `).all(chain, mint);
+  if (!rows.length) return { ok: true };
+
+  let recentLosses = 0;
+  for (const r of rows) {
+    if (r.status === 'OPEN') return { ok: false, reason: 'open' };
+    const refAt = Number(r.closed_at || r.opened_at || 0);
+    const elapsed = now - refAt;
+    if (elapsed < COOLDOWN_MS) return { ok: false, reason: 'cooldown' };
+    const fill = Number(r.fill_mcap || 0);
+    const peak = Number(r.peak_mcap || 0);
+    const hit2x = Boolean(r.tp1_hit) || (fill > 0 && peak >= fill * TP1_X);
+    if (hit2x && elapsed < WIN_COOLDOWN_MS) return { ok: false, reason: 'win_cooldown' };
+    if (Number(r.realized_usd || 0) <= Number(r.bet_usd || 0) && elapsed < LOSS_BAN_MS) {
+      recentLosses += 1;
+    }
+  }
+  if (recentLosses >= 2) return { ok: false, reason: 'repeat_losses' };
+  return { ok: true };
+}
+
+/**
+ * Returns true if the mint had any recent paper trade or sleeper wakeup within REVIVAL_DORMANCY_MS (14d).
+ * Stops sol_revival from re-entering active/recently-traded coins whose signal_journal.created_at is old.
+ */
+function hasRecentRevivalActivity(chain, mint, now = Date.now()) {
+  const since = now - REVIVAL_DORMANCY_MS;
+  const pt = db.prepare(`
+    SELECT 1 FROM paper_trades
+    WHERE chain = ? AND mint = ? AND COALESCE(closed_at, opened_at) >= ?
+    LIMIT 1
+  `).get(chain, mint, since);
+  if (pt) return true;
+  if (chain === 'solana') {
+    try {
+      const sc = db.prepare(`
+        SELECT 1 FROM sleeper_calls
+        WHERE mint = ? AND called_at >= ?
+        LIMIT 1
+      `).get(mint, since);
+      if (sc) return true;
+    } catch { /* sleeper_calls may be absent in minimal tests */ }
+  }
+  return false;
+}
+
+/**
+ * Called immediately inside scanner.evaluateCandidate() at discovery time when status === 'ACTIVE'.
+ * Executes a simulated market buy with +2% slippage + 1% fee + $0.25 gas.
+ */
+function maybeOpenPaperTrade(cand, { forceEnable = false, ignorePause = false, notify = true } = {}) {
   if (!forceEnable && !isPaperEnabled()) return null;
   const setup = classifyPaperSetup(cand);
-  if (!setup || PAUSED_SETUPS.has(setup.id)) return null;
+  if (!setup || (!ignorePause && PAUSED_SETUPS.has(setup.id))) return null;
 
   const c = normalizeChain(cand.chain || 'solana');
   const mint = normalizeAddress(cand.mint, c);
@@ -233,13 +304,12 @@ function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) 
   const entryMcap = Number(cand.mcap || 0);
   if (!(entryMcap > 0)) return null;
 
-  // Prevent duplicate open trade or re-entry within cooldown window
-  const recent = db.prepare(`
-    SELECT id, status, opened_at FROM paper_trades
-    WHERE chain = ? AND mint = ? AND (status = 'OPEN' OR opened_at >= ?)
-    ORDER BY opened_at DESC LIMIT 1
-  `).get(c, mint, now - COOLDOWN_MS);
-  if (recent) return null;
+  // Prevent duplicate open trade or re-entry within cooldown / win-cooldown / repeat-loss ban
+  if (!canReenterPaperMint(c, mint, now).ok) return null;
+
+  // Revival requires real 14d dormancy across our own trades and sleeper wakeups too,
+  // not just signal_journal.created_at (which stays frozen at first-ever discovery).
+  if (setup.id === 'sol_revival' && hasRecentRevivalActivity(c, mint, now)) return null;
 
   // Historical ATH & fresh-discovery guard:
   // - Inspect ALL prior signal_journal rows (ignoring any row inserted on this exact tick <=60s ago)
@@ -433,8 +503,9 @@ function maybeOpenPaperTrade(cand, { forceEnable = false, notify = true } = {}) 
  * Enforces the tightened sleeper thresholds (1st wave >= $250K, entry $40K-$150K, liq >= $20K),
  * cooldown, active-risk cap, and bankroll checks, then executes the same $50 simulated buy.
  */
-function maybeOpenSleeperPaperTrade(call, { forceEnable = false, notify = true } = {}) {
+function maybeOpenSleeperPaperTrade(call, { forceEnable = false, ignorePause = false, notify = true } = {}) {
   if (!forceEnable && !isPaperEnabled()) return null;
+  if (!ignorePause && PAUSED_SETUPS.has('sol_sleeper')) return null;
   if (!call) return null;
 
   const c = 'solana';
@@ -457,16 +528,12 @@ function maybeOpenSleeperPaperTrade(call, { forceEnable = false, notify = true }
   if (liq < SLEEPER_MIN_LIQ) return null;
   if (vol1h < SLEEPER_MIN_VOL1H) return null;
   if (vol5m > 0 && vol5m < 500) return null;
-  if (ch1h <= -15) return null;
+  if (ch1h <= -15 || ch1h > SLEEPER_MAX_CH1H) return null;
+  if (fromLowX > SLEEPER_MAX_FROM_LOW_X) return null;
   if (buyRatio > 0 && buyRatio < 50) return null;
 
-  // Prevent duplicate open trade or re-entry within cooldown window
-  const recent = db.prepare(`
-    SELECT id, status, opened_at FROM paper_trades
-    WHERE chain = ? AND mint = ? AND (status = 'OPEN' OR opened_at >= ?)
-    ORDER BY opened_at DESC LIMIT 1
-  `).get(c, mint, now - COOLDOWN_MS);
-  if (recent) return null;
+  // Prevent duplicate open trade or re-entry within cooldown / win-cooldown / repeat-loss ban
+  if (!canReenterPaperMint(c, mint, now).ok) return null;
 
   // Enforce active-risk cap and total open cap
   const openStats = db.prepare(`
@@ -986,6 +1053,8 @@ function getPaperSnapshot({ forceInclude = false } = {}) {
 
 module.exports = {
   classifyPaperSetup,
+  canReenterPaperMint,
+  hasRecentRevivalActivity,
   maybeOpenPaperTrade,
   maybeOpenSleeperPaperTrade,
   processTradeTick,

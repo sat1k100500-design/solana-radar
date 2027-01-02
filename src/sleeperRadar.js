@@ -32,7 +32,7 @@ const WAKE_MIN_LIQ = Number(process.env.SLEEPER_WAKE_MIN_LIQ || 20_000);
 const WAKE_MIN_VOL1H = Number(process.env.SLEEPER_WAKE_MIN_VOL1H || 8_000);
 const WAKE_MIN_VOL5M = Number(process.env.SLEEPER_WAKE_MIN_VOL5M || 500);
 const WAKE_MIN_FROM_LOW_X = Number(process.env.SLEEPER_MIN_FROM_LOW_X || 1.7);
-const WAKE_COOLDOWN_MS = 72 * 3600 * 1000;
+const WAKE_COOLDOWN_MS = Number(process.env.SLEEPER_COOLDOWN_H || 168) * 3600 * 1000; // 7d per mint (was 72h)
 const TRACK_HOURS = 96;
 const MAX_BATCH_PER_PASS = Number(process.env.SLEEPER_MAX_BATCH || 420);
 
